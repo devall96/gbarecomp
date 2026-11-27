@@ -3215,7 +3215,14 @@ void HostWindow::present(const uint8_t* rgb888, unsigned sampled_w, unsigned sam
         if (logical_w > 0 && logical_h > 0)
             SDL_RenderSetLogicalSize(b->renderer, logical_w, logical_h);
     }
-    if (!gbarecomp::capture::requested()) render_host_layers(b);
+    // Captures leave the host's own layers (menus, overlays) out, so a
+    // recording is the game alone. GBARECOMP_CAPTURE_HOST_LAYERS=1 keeps
+    // them, for screenshots of the menus themselves.
+    static const bool capture_host_layers = [] {
+        const char* e = std::getenv("GBARECOMP_CAPTURE_HOST_LAYERS");
+        return e && e[0] && e[0] != '0';
+    }();
+    if (!gbarecomp::capture::requested() || capture_host_layers) render_host_layers(b);
     // Unattended capture: read back exactly what a window of this size shows.
     const bool cap_frame = gbarecomp::capture::requested();
     if (cap_frame) {
