@@ -3406,6 +3406,18 @@ void HostWindow::adjust_scale(int delta) {
     SDL_SetWindowPosition(b->window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 }
 
+void HostWindow::set_window_size(int width, int height) {
+    if (!open_ || !impl_ || width < 240 || height < 160) return;
+#if defined(__ANDROID__)
+    return;
+#else
+    auto* b = static_cast<Backend*>(impl_);
+    if (b->fullscreen) return;
+    SDL_SetWindowSize(b->window, width, height);
+    SDL_SetWindowPosition(b->window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+#endif
+}
+
 void HostWindow::set_volume(int pct) {
     if (!open_ || !impl_) return;
     auto* b = static_cast<Backend*>(impl_);
@@ -4372,6 +4384,7 @@ void HostWindow::set_fullscreen(int /*mode*/) {}
 int  HostWindow::fullscreen() const { return 0; }
 void HostWindow::adjust_scale(int /*delta*/) {}
 void HostWindow::set_volume(int /*pct*/) {}
+void HostWindow::set_window_size(int, int) {}
 void HostWindow::save_launcher_setting(const char*, int) {}
 int  HostWindow::volume() const { return 100; }
 int  HostWindow::window_scale() const { return 1; }

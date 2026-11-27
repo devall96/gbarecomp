@@ -103,6 +103,7 @@ public:
     void set_fullscreen(int mode);
     int  fullscreen() const;
     void adjust_scale(int delta);       // integer window scale, clamped 1..8
+    void set_window_size(int width, int height);   // windowed mode only; centred
     void set_volume(int pct);           // 0..100, applied to pushed samples
     // Remember a choice the player made in the in-game menu, under the key the
     // launcher profile reads (config.ini [Launcher]): the next start, of this

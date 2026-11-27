@@ -153,6 +153,13 @@ struct RunOptions {
     // native game image aspect-correct with letter/pillar boxing.
     bool freely_resizable_window = false;
 
+    // Window size to open with in windowed mode, in pixels (both > 0), instead
+    // of the native size times the saved scale. For games that offer a
+    // resolution choice; needs freely_resizable_window. Scripted runs
+    // (--frames, captures) keep the scale.
+    int window_width = 0;
+    int window_height = 0;
+
     // Player-facing diagnostics. The counter reports actual presents per
     // second in the native window title; games may ship it enabled while
     // retaining the shared hotkey/menu toggle.

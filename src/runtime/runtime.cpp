@@ -3494,6 +3494,10 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
         }
         win.set_integer_scale(args.integer_scale);
         win.set_scanlines(args.scanlines, args.scanline_strength);
+        // A game's chosen window size (RunOptions::window_width/height).
+        if (opts.window_width > 0 && opts.window_height > 0 && args.frames < 0 &&
+            !gbarecomp::capture::requested())
+            win.set_window_size(opts.window_width, opts.window_height);
 #if defined(GBARECOMP_GPU_HD_EXPERIMENT)
         if (args.internal_resolution > 1)
             ppu.set_deferred_hd_rendering(win.hd_jobs_available());

@@ -525,3 +525,5 @@ void web_notify_storage_write(WebStorageWrite kind,bool ok) {
 }
 
 void gbarecomp::HostWindow::save_launcher_setting(const char*, int) {}
+
+void gbarecomp::HostWindow::set_window_size(int, int) {}
