@@ -3407,8 +3407,7 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
     // old code paced the first for two frames and never presented the
     // second: one picture held for 33 ms at every such load. Now the first
     // is paced as the one frame it is, and the second is presented too.
-    unsigned long long last_hook_vblank = 0;
-    bool last_present_by_hook = false;
+    unsigned long long last_hook_vblank = 0;   // VBlank count at the last present (either path)
     bool owe_late_present = false;
     // Marshal windowed commands to the frame boundary, including captures
     // and memory mutations. While paused the native event loop keeps serving.
@@ -5024,11 +5023,10 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
                     ? 1u : frame - last_presented_frame;
                 // A late yield (see owe_late_present): one VBlank since the
                 // hook's last present, yet the counter is two ahead.
-                owe_late_present = banked_frames == 2u && last_present_by_hook &&
+                owe_late_present = banked_frames == 2u &&
                     hook_vblank - last_hook_vblank == 1u;
                 if (owe_late_present) banked_frames = 1u;
                 last_hook_vblank = hook_vblank;
-                last_present_by_hook = true;
                 last_presented_frame = frame_now;
                 if (present_frame) {
                     ++frames_presented;
@@ -5479,7 +5477,7 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
                 const uint64_t banked_frames = frame_now != frame
                     ? 1u : frame - last_presented_frame;
                 last_presented_frame = frame_now;
-                last_present_by_hook = false;
+                last_hook_vblank = g_runtime_vblank_starts;
                 owe_late_present = false;
                 if (present_frame) {
                     ++frames_presented;
