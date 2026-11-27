@@ -662,6 +662,23 @@ static void tick_devices(gba::GbaBus* bus, gba::GbaPpu* ppu, uint32_t cycles) {
         }
         if (events.vblank_started) {
             GBA_DEVICE_PHASE(5,ppu->mark_framebuffer_latched());
+            // GBARECOMP_PRESENT_SKIP_TRACE=1: a VBlank started before the
+            // previous one was presented (the yield in runtime_should_yield
+            // needs User/System mode outside an IRQ), so that frame's picture
+            // is never shown and the next present covers two frames. Say where
+            // the guest was.
+            static const bool skip_trace = [] {
+                const char* e = std::getenv("GBARECOMP_PRESENT_SKIP_TRACE");
+                return e && e[0] && e[0] != '0';
+            }();
+            if (skip_trace && g_runtime_vblank_starts != g_runtime_yielded_vblank_start)
+                std::fprintf(stderr,
+                    "present_skip vblank=%llu pc=0x%08X lr=0x%08X mode=0x%02X thumb=%u "
+                    "irq_depth=%u ime=%u\n",
+                    static_cast<unsigned long long>(g_runtime_vblank_starts),
+                    g_cpu.R[15], g_cpu.R[14], g_cpu.cpsr & 0x1Fu,
+                    (g_cpu.cpsr & CPSR_T_BIT) != 0 ? 1u : 0u, g_irq_nest_depth,
+                    static_cast<unsigned>(bus->io().read16(0x208) & 1u));
             ++g_runtime_vblank_starts;
             GBA_DEVICE_PHASE(5,bus->io().run_timed_dma(1));   // VBlank-timed DMA
             if (!g_session_execution && g_vblank_input_hook) g_vblank_input_hook();
