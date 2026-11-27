@@ -3399,6 +3399,17 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
     // batch runs (which intentionally run uncapped).
     std::optional<FramePacer> pacer;
     uint64_t last_presented_frame = ppu.frame_count();
+    // Late VBlank yield (present-in-place hook below). The hook runs once per
+    // VBlank start, but only once the guest is back in User/System mode
+    // outside an IRQ. When a long VBlank handler (a scene load, say) holds
+    // that off until after the frame counter has wrapped, the hook sees the
+    // counter two ahead, and at the next VBlank sees no change at all. The
+    // old code paced the first for two frames and never presented the
+    // second: one picture held for 33 ms at every such load. Now the first
+    // is paced as the one frame it is, and the second is presented too.
+    unsigned long long last_hook_vblank = 0;
+    bool last_present_by_hook = false;
+    bool owe_late_present = false;
     // Marshal windowed commands to the frame boundary, including captures
     // and memory mutations. While paused the native event loop keeps serving.
     struct ObserverRequest {
@@ -4923,6 +4934,31 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
                      "GBARECOMP_PRESENT_IN_PLACE=0 to disable)\n");
         runtime_set_frame_present_hook([&]() -> bool {
             uint64_t frame = ppu.frame_count();
+            const unsigned long long hook_vblank = g_runtime_vblank_starts;
+            if (frame == last_presented_frame && owe_late_present) {
+                // The VBlank after a late yield: the counter did not move, but
+                // this is a new picture. Present and pace it; the guest side
+                // (input, diagnostics, save flush) already ran for this frame.
+                owe_late_present = false;
+                last_hook_vblank = hook_vblank;
+                if (!fast_forward_active && ppu.has_latched_framebuffer()) {
+                    const bool phase_active = frame_phase.active();
+                    const uint64_t t0 = phase_active ? FramePhaseRing::now_ns() : 0;
+#if defined(GBARECOMP_NATIVE_DRAW_JOBS)
+                    if (!ppu.native_draw_frame())
+#endif
+                    std::memcpy(live_fb.data(), ppu.latched_framebuffer(), ppu.render_bytes());
+                    const uint64_t t1 = phase_active ? FramePhaseRing::now_ns() : 0;
+                    present_live_frame();
+                    const uint64_t t2 = phase_active ? FramePhaseRing::now_ns() : 0;
+                    drain_host_audio();
+                    const uint64_t t3 = phase_active ? FramePhaseRing::now_ns() : 0;
+                    if (pacer) pacer->wait_for_next_frame(1);
+                    if (phase_active)
+                        frame_phase.record(frame, t0, t1, t2, t3, t3, FramePhaseRing::now_ns());
+                }
+                return host_quit;
+            }
             if (frame != last_presented_frame) {
                 // The previous frame has executed: fingerprint it before any
                 // host work at this boundary.
@@ -4984,8 +5020,15 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
                 // gave a huge count, clamped to 16 frames: a 268 ms freeze on
                 // every load, rewind step and the frame after.
                 const uint64_t frame_now = ppu.frame_count();
-                const uint64_t banked_frames = frame_now != frame
+                uint64_t banked_frames = frame_now != frame
                     ? 1u : frame - last_presented_frame;
+                // A late yield (see owe_late_present): one VBlank since the
+                // hook's last present, yet the counter is two ahead.
+                owe_late_present = banked_frames == 2u && last_present_by_hook &&
+                    hook_vblank - last_hook_vblank == 1u;
+                if (owe_late_present) banked_frames = 1u;
+                last_hook_vblank = hook_vblank;
+                last_present_by_hook = true;
                 last_presented_frame = frame_now;
                 if (present_frame) {
                     ++frames_presented;
@@ -4995,8 +5038,8 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
                     if (pacer) pacer->wait_for_next_frame(banked_frames);
                 }
                 if (phase_active) {
-                    frame_phase.record(frame, fp_t0, fp_t1, fp_t2, fp_t3,
-                                       fp_t4, FramePhaseRing::now_ns());
+                    frame_phase.record(owe_late_present ? frame - 1u : frame, fp_t0, fp_t1,
+                                       fp_t2, fp_t3, fp_t4, FramePhaseRing::now_ns());
                 }
             }
             return host_quit;
@@ -5436,6 +5479,8 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
                 const uint64_t banked_frames = frame_now != frame
                     ? 1u : frame - last_presented_frame;
                 last_presented_frame = frame_now;
+                last_present_by_hook = false;
+                owe_late_present = false;
                 if (present_frame) {
                     ++frames_presented;
                     if ((args.frames >= 0 && frames_presented >= args.frames) ||
