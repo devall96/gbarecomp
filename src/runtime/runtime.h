@@ -171,6 +171,9 @@ struct RunOptions {
     // default), true = a blurred, darkened copy of the game. The player's
     // choice (Graphics > Side bars) is remembered and wins.
     bool ambient_bars_default = false;
+    // Optional archive import, requiring a build with GBARECOMP_ROM_ARCHIVES.
+    // Decoding never extracts files or replaces the player's selected path.
+    bool enable_rom_archives = false;
     bool assist_tools_enabled_by_default = true;
     // Always-on diagnostic replay capture for interactive windowed sessions
     // (docs/DIAGNOSTIC_REPLAY.md). Players opt out with GBARECOMP_DIAGNOSTICS=0
@@ -308,6 +311,10 @@ struct RunOptions {
     // player-facing value remains centered on 1.00x.
     float gyro_sensitivity_calibration = 1.0f;
 
+    // Player config, keybinds and diagnostics. Null keeps the executable
+    // directory, the historical behaviour.
+    const char* config_dir = nullptr;
+
     // ---- pre-boot launcher identity (launcher_seam.h, RECOMP_LAUNCHER builds) --
     // Consumed by the recomp-ui launcher seam a game's main() runs BEFORE
     // run_game(); the runtime itself never reads these. All optional.
@@ -318,7 +325,8 @@ struct RunOptions {
     const char* launcher_game_config = nullptr;
     // Actual title package/build metadata, shown by opted-in recomp-ui pins.
     const char* launcher_game_version = nullptr;
-    // Optional launcher state/cache filenames, relative to the executable dir.
+    // Optional launcher state/cache filenames, relative to config_dir (or the
+    // executable directory when config_dir is null). Absolute filenames win.
     // Multi-variant repos can use these to keep side-by-side launchers from
     // sharing one config.ini / rom.cfg in the same build output directory.
     const char* launcher_config_filename = nullptr;
@@ -329,6 +337,9 @@ struct RunOptions {
                                                 // [save].path); null => <rom>.sav
                                                 // derived from the seeded ROM
     std::size_t launcher_native_save_bytes = 0; // optional raw native import size
+    // The host supplies its own guarded native-save exchange (e.g. Android
+    // documents). Omit the legacy launcher SRAM Import/Clear descriptor.
+    bool launcher_native_save_managed_externally = false;
     // Opt into recomp-ui's verified IPS/IPS32/BPS source-ROM patch surface.
     // Patched images are generated under the executable's mods/rom-patches
     // cache; the original ROM and patch file are never modified.
@@ -414,5 +425,8 @@ bool resolve_native_save_override(int argc, char** argv, const RunOptions& optio
                                   std::string* path, std::string* error);
 
 int run_game(int argc, char** argv, const RunOptions& opts = {});
+
+// The launcher uses this to decide whether an empty BIOS selection can Play.
+bool has_recompiled_bios();
 
 }  // namespace gbarecomp

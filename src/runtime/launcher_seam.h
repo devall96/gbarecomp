@@ -38,7 +38,9 @@
 #if defined(RECOMP_LAUNCHER)
 
 #include "runtime.h"
+#include "player_config.h"
 #include "launcher_input_cache.h"
+#include "rom_input.h"
 #include "multiplayer_launch.h"
 #include "../gba/gba_bios.h"
 #if defined(GBARECOMP_ENABLE_MODS)
@@ -64,14 +66,38 @@
 #include <vector>
 
 namespace gbarecomp_seam {
+#if defined(RECOMP_LAUNCHER_HAS_ROM_READER)
+inline int read_launcher_rom(void* ctx, const char* path, uint8_t** out,
+                             size_t* size, char* error, size_t error_size) {
+    *out = nullptr; *size = 0;
+    std::vector<std::uint8_t> bytes;
+    std::string why;
+    if (!gbarecomp::read_rom_input(path ? path : "", static_cast<const char*>(ctx), &bytes, &why)) {
+        if (error && error_size) std::snprintf(error, error_size, "%s", why.c_str());
+        return 0;
+    }
+    auto* copy = static_cast<uint8_t*>(std::malloc(bytes.size()));
+    if (!copy) {
+        if (error && error_size) std::snprintf(error, error_size, "There is not enough memory to read this ROM.");
+        return 0;
+    }
+    std::memcpy(copy, bytes.data(), bytes.size());
+    *out = copy; *size = bytes.size();
+    return 1;
+}
+inline void free_launcher_rom(void*, uint8_t* bytes) { std::free(bytes); }
+#endif
+
 
 inline int verify_retail_gba_bios(const char* path,
                                   RecompLauncherCBiosVerify* out) {
     if (!out) return 0;
     std::memset(out, 0, sizeof(*out));
     if (!path || !*path) {
-        std::snprintf(out->detail, sizeof(out->detail),
-                      "Retail Game Boy Advance BIOS required (16 KB).");
+        out->ok = !gbarecomp::has_recompiled_bios();
+        std::snprintf(out->detail, sizeof(out->detail), "%s",
+                      out->ok ? "Using native Game Boy Advance BIOS services."
+                              : "Retail Game Boy Advance BIOS required (16 KB).");
         return 1;
     }
 
@@ -315,7 +341,7 @@ struct SeamConfig {
     int  affine_filter = -1;
     int  screen_kind = 0;      // kScreenTokens index
     int  volume = 100;
-    int  audio_freq = 48000;  // Sound > Sample rate
+    int  audio_rate = 48000; // Host output preference; never the guest mixer clock.
     int player_source = 1;
     std::string player_guid;
     int  skip_launcher = 0;
@@ -333,6 +359,32 @@ struct SeamConfig {
     int  rom_patch_enabled = 0;
     std::string rom_patch_path;
 };
+
+inline void seam_assist_metadata(const gbarecomp::RunOptions& opts,
+                                 RecompLauncherCGameInfo& gi) {
+    static const char* const kAssistBindings[] = {
+        "Rewind", "Fast-forward"
+    };
+    static const int kAssistDefaultKeys[RECOMP_LAUNCHER_MAX_ASSIST_BINDINGS] = {
+        30, 31 /* SDL_SCANCODE_1, SDL_SCANCODE_2 */
+    };
+    static const int kAssistDefaultPads[RECOMP_LAUNCHER_MAX_ASSIST_BINDINGS] = {
+        RECOMP_LAUNCHER_PAD_AXIS(4, 1),
+        RECOMP_LAUNCHER_PAD_AXIS(5, 1),
+    };
+    gi.has_assist_tools = opts.expose_assist_tools ? 1 : 0;
+    gi.assist_tools_note =
+        "Rewind returns to a recent point kept in memory. Fast-forward runs "
+        "without the normal frame limiter. Keyboard and controller controls "
+        "can be changed below.";
+    gi.assist_binding_labels = kAssistBindings;
+    // Rewind and fast-forward are also host controls when Assist is absent.
+    gi.assist_binding_count = 2;
+    gi.assist_default_key_bind = kAssistDefaultKeys;
+    gi.assist_default_pad_bind = kAssistDefaultPads;
+    gi.assist_fast_forward_min = 2;
+    gi.assist_fast_forward_max = 10;
+}
 
 // The GBA config supplies concrete defaults. Shared UI zero means "unset",
 // so translate the config's explicit clear into its existing unbound sentinel.
@@ -357,7 +409,7 @@ inline void seam_config_load(const std::string& path, SeamConfig* c) {
     std::fprintf(stderr,"[gbarecomp:launcher-profile] load path=\"%s\" readable=%d\n",path.c_str(),f.good()?1:0);
     if (!f) return;
     std::string line;
-    bool in_section = false;
+    bool in_section = false, in_sound = false;
     while (std::getline(f, line)) {
         size_t b = line.find_first_not_of(" \t");
         if (b == std::string::npos) continue;
@@ -366,9 +418,10 @@ inline void seam_config_load(const std::string& path, SeamConfig* c) {
         if (s.empty() || s[0] == '#' || s[0] == ';') continue;
         if (s[0] == '[') {
             in_section = s.rfind("[Launcher]", 0) == 0;
+            in_sound = s.rfind("[Sound]", 0) == 0;
             continue;
         }
-        if (!in_section) continue;
+        if (!in_section && !in_sound) continue;
         size_t eq = s.find('=');
         if (eq == std::string::npos) continue;
         auto trim = [](std::string v) {
@@ -379,6 +432,12 @@ inline void seam_config_load(const std::string& path, SeamConfig* c) {
         };
         std::string key = trim(s.substr(0, eq));
         std::string val = trim(s.substr(eq + 1));
+        if (in_sound) {
+            const int rate = std::atoi(val.c_str());
+            if (key == "AudioFreq" && rate >= 8000 && rate <= 96000)
+                c->audio_rate = rate;
+            continue;
+        }
         if (key == "scale")         c->scale = std::atoi(val.c_str());
         else if (key == "fullscreen")    c->fullscreen = std::atoi(val.c_str());
         else if (key == "linear_filter") c->linear_filter = std::atoi(val.c_str());
@@ -389,7 +448,7 @@ inline void seam_config_load(const std::string& path, SeamConfig* c) {
         else if (key == "affine_filter") c->affine_filter = std::atoi(val.c_str());
         else if (key == "screen")        c->screen_kind = screen_token_to_index(val);
         else if (key == "volume")        c->volume = std::atoi(val.c_str());
-        else if (key == "audio_freq")    c->audio_freq = std::atoi(val.c_str());
+        else if (key == "audio_freq")    c->audio_rate = std::atoi(val.c_str());
         else if (key == "player_source") c->player_source=std::clamp(std::atoi(val.c_str()),0,2);
         else if (key == "player_guid") c->player_guid=val;
         else if (key == "skip_launcher") c->skip_launcher = std::atoi(val.c_str());
@@ -413,7 +472,7 @@ inline void seam_config_load(const std::string& path, SeamConfig* c) {
     if (c->scale > 8) c->scale = 8;
     if (c->volume < 0) c->volume = 0;
     if (c->volume > 100) c->volume = 100;
-    if (c->audio_freq < 8000 || c->audio_freq > 96000) c->audio_freq = 48000;
+    if (c->audio_rate < 8000 || c->audio_rate > 96000) c->audio_rate = 48000;
     if (c->screen_kind < 0 || c->screen_kind > 4) c->screen_kind = 0;
     // Tri-state: 0 off, 1 borderless, 2 exclusive. Guard against a hand-
     // edited/garbage config.ini value; do NOT collapse to a bool here.
@@ -467,7 +526,7 @@ inline void seam_config_save(const std::string& path, const SeamConfig& c) {
     f << "affine_filter = " << c.affine_filter << "\n";
     f << "screen = " << kScreenTokens[c.screen_kind] << "\n";
     f << "volume = " << c.volume << "\n";
-    f << "audio_freq = " << c.audio_freq << "\n";
+    f << "audio_freq = " << c.audio_rate << "\n";
     f << "player_source = " << c.player_source << "\n";
     f << "player_guid = " << c.player_guid << "\n";
     f << "skip_launcher = " << c.skip_launcher << "\n";
@@ -598,8 +657,8 @@ inline void seam_append_setting_args(std::vector<std::string>& args,
     out.push_back(std::to_string(c.scale));
     out.push_back("--volume");
     out.push_back(std::to_string(c.volume));
-    out.push_back("--audio-freq");
-    out.push_back(std::to_string(c.audio_freq));
+    out.push_back("--audio-rate");
+    out.push_back(std::to_string(c.audio_rate));
     out.push_back("--linear-filter");
     out.push_back(c.linear_filter ? "1" : "0");
     out.insert(out.end(), {"--integer-scale", c.integer_scale ? "1" : "0",
@@ -773,12 +832,11 @@ inline int gbarecomp_launcher_preboot(std::vector<std::string>& args,
     if ((headless && !force_launcher) || (opts.netplay && opts.netplay->enabled)) return 0;
 
     const std::string dir = exe_dir(args);
+    const auto player_dir = gbarecomp::player_config_directory(
+        opts, args.empty() ? nullptr : args[0].c_str());
     const auto state_path = [&](const char* filename,
                                 const char* fallback) -> std::string {
-        const char* chosen = (filename && filename[0]) ? filename : fallback;
-        std::filesystem::path path(chosen);
-        if (path.is_absolute()) return path.string();
-        return (std::filesystem::path(dir) / path).string();
+        return gbarecomp::player_config_file(player_dir, filename, fallback).string();
     };
     const std::string config_path =
         state_path(opts.launcher_config_filename, "config.ini");
@@ -792,7 +850,8 @@ inline int gbarecomp_launcher_preboot(std::vector<std::string>& args,
         std::string mod_error;
         if (gbarecomp::mod_runtime_initialize(
                 std::filesystem::path(dir) / "mods",
-                opts.mod_game_id, opts.builtin_rom_sha1, &mod_error)) {
+                opts.mod_game_id, opts.builtin_rom_sha1, &mod_error,
+                player_dir / "mods")) {
             mod_provider = gbarecomp::mod_runtime_launcher_provider();
         } else {
             std::fprintf(stderr, "[gbarecomp:launcher] mods unavailable: %s\n",
@@ -878,7 +937,7 @@ inline int gbarecomp_launcher_preboot(std::vector<std::string>& args,
             if (seed_rom.empty())
                 seed_rom = config_relative_path(
                     toml_path_value(toml, "rom", "path"));
-            if (seed_bios.empty())
+            if (seed_bios.empty() && gbarecomp::has_recompiled_bios())
                 seed_bios = config_relative_path(
                     toml_path_value(toml, "bios", "path"));
         }
@@ -903,7 +962,7 @@ inline int gbarecomp_launcher_preboot(std::vector<std::string>& args,
         opts.netplay->view_policy);
 #endif
     ls.enable_audio  = 1;
-    ls.audio_freq    = cfg.audio_freq;    // host output rate (Sound > Sample rate)
+    ls.audio_freq    = cfg.audio_rate;    // Host output rate; SOUNDBIAS stays guest-owned.
     ls.volume        = cfg.volume;
     ls.player_src[0] = cfg.player_source;
 #if defined(RECOMP_LAUNCHER_HAS_PLAYER_GAMEPAD_GUID)
@@ -929,7 +988,7 @@ inline int gbarecomp_launcher_preboot(std::vector<std::string>& args,
     std::string rom_patch_cache_dir;
     if (opts.launcher_enable_rom_patches) {
         const std::filesystem::path cache =
-            std::filesystem::path(dir) / "mods" / "rom-patches";
+            player_dir / "mods" / "rom-patches";
         std::error_code cache_error;
         std::filesystem::create_directories(cache, cache_error);
         if (!cache_error) rom_patch_cache_dir = cache.string();
@@ -986,6 +1045,17 @@ inline int gbarecomp_launcher_preboot(std::vector<std::string>& args,
         gi.known_sha1_hex = sha1_one;
         gi.num_known_sha1 = 1;
     }
+#if defined(RECOMP_LAUNCHER_HAS_ROM_READER)
+    if (opts.enable_rom_archives && gbarecomp::rom_archives_available()) {
+        static const char* patterns[] = {"*.gba", "*.zip", "*.rar", "*.7z"};
+        gi.rom_patterns = patterns;
+        gi.num_rom_patterns = 4;
+        gi.rom_filter_desc = "GBA ROM or ZIP, RAR, 7z archive";
+        gi.rom_read = &gbarecomp_seam::read_launcher_rom;
+        gi.rom_read_free = &gbarecomp_seam::free_launcher_rom;
+        gi.rom_read_ctx = const_cast<char*>(launcher_source_sha1);
+    }
+#endif
     gi.widescreen_supported = opts.launcher_expose_widescreen &&
         opts.widescreen_view_width > 240 ? 1 : 0;
     set_has_solar_sensor(gi, opts.has_solar_sensor);
@@ -993,27 +1063,7 @@ inline int gbarecomp_launcher_preboot(std::vector<std::string>& args,
         opts.resize_driven_view && opts.max_resize_view_width > 240 ? 1 : 0;
     gi.config_path = config_path.c_str();
     gi.keybinds_path = keybinds_path.c_str();
-    static const char* const kAssistBindings[] = {
-        "Rewind", "Fast-forward"
-    };
-    static const int kAssistDefaultKeys[RECOMP_LAUNCHER_MAX_ASSIST_BINDINGS] = {
-        30, 31 /* SDL_SCANCODE_1, SDL_SCANCODE_2 */
-    };
-    static const int kAssistDefaultPads[RECOMP_LAUNCHER_MAX_ASSIST_BINDINGS] = {
-        RECOMP_LAUNCHER_PAD_AXIS(4, 1),
-        RECOMP_LAUNCHER_PAD_AXIS(5, 1),
-    };
-    gi.has_assist_tools = opts.expose_assist_tools ? 1 : 0;
-    gi.assist_tools_note =
-        "Rewind returns to a recent point kept in memory. Fast-forward runs "
-        "without the normal frame limiter. Keyboard and controller controls "
-        "can be changed below.";
-    gi.assist_binding_labels = kAssistBindings;
-    gi.assist_binding_count = opts.expose_assist_tools ? 2 : 0;
-    gi.assist_default_key_bind = kAssistDefaultKeys;
-    gi.assist_default_pad_bind = kAssistDefaultPads;
-    gi.assist_fast_forward_min = 2;
-    gi.assist_fast_forward_max = 10;
+    gbarecomp_seam::seam_assist_metadata(opts, gi);
     gi.boxart_path = opts.launcher_boxart;   // NULL => default assets/img/boxart.tga
     gi.bios_verify = &gbarecomp_seam::verify_retail_gba_bios;
     gi.rom_patch_supported =
@@ -1056,21 +1106,24 @@ inline int gbarecomp_launcher_preboot(std::vector<std::string>& args,
         p.replace_extension(".sav");
         save_display = p.string();
     }
-    if (!save_display.empty()) gi.sram_path = save_display.c_str();
+    if (!opts.launcher_native_save_managed_externally && !save_display.empty())
+        gi.sram_path = save_display.c_str();
 #if defined(RECOMP_LAUNCHER_HAS_NATIVE_SAVE_PATH_PROVIDER) && defined(GBARECOMP_ENABLE_MODS)
     NativeSaveContext native_save_context{&opts, mod_provider, save_override, {}};
-    if (opts.mod_native_program_count && mod_provider) {
+    if (!opts.launcher_native_save_managed_externally &&
+        opts.mod_native_program_count && mod_provider) {
         gi.native_save_path_ctx = &native_save_context;
         gi.native_save_path = &gbarecomp_seam::native_save_path;
     }
 #endif
 #if defined(RECOMP_LAUNCHER_HAS_NATIVE_SAVE_BYTES)
-    gi.native_save_bytes = opts.launcher_native_save_bytes;
+    gi.native_save_bytes = opts.launcher_native_save_managed_externally
+        ? 0 : opts.launcher_native_save_bytes;
 #endif
 
     std::string title = std::string(gi.name) + " \xE2\x80\x94 Launcher";
 #if defined(RECOMP_UI_HAS_NETPLAY_HOST)
-    try { gbarecomp_seam::configure_netplay(gi,opts,dir); }
+    try { gbarecomp_seam::configure_netplay(gi,opts,player_dir.string()); }
     catch (const std::exception& e) { std::fprintf(stderr,"netplay: %s\n",e.what()); return 1; }
 #endif
 
@@ -1112,7 +1165,7 @@ inline int gbarecomp_launcher_preboot(std::vector<std::string>& args,
     cfg.screen_kind   = (ls.screen_kind >= 0 && ls.screen_kind <= 4)
                           ? ls.screen_kind : 0;
     cfg.volume        = ls.volume;
-    cfg.audio_freq    = (ls.audio_freq >= 8000 && ls.audio_freq <= 96000)
+    cfg.audio_rate    = (ls.audio_freq >= 8000 && ls.audio_freq <= 96000)
                           ? ls.audio_freq : 48000;
     cfg.player_source=std::clamp(ls.player_src[0],0,2);
 #if defined(RECOMP_LAUNCHER_HAS_PLAYER_GAMEPAD_GUID)
@@ -1144,6 +1197,10 @@ inline int gbarecomp_launcher_preboot(std::vector<std::string>& args,
 
     // Closing the launcher still commits its settings. Save before returning
     // so a player need not start a game just to retain an audio/display edit.
+    if (!gbarecomp::has_recompiled_bios() && !ls.bios_path[0] && !seed_bios.empty()) {
+        // Clearing an optional BIOS keeps the next launch on native services.
+        std::ofstream clear_bios(bios_cfg, std::ios::trunc);
+    }
     if (rc == 1) return 1;
 
     if (picked_rom[0]) {
@@ -1168,6 +1225,9 @@ inline int gbarecomp_launcher_preboot(std::vector<std::string>& args,
         args.push_back("--bios");
         args.push_back(ls.bios_path);
         write_single_line(bios_cfg, ls.bios_path);
+    } else if (!gbarecomp::has_recompiled_bios()) {
+        args.push_back("--bios");
+        args.emplace_back();
     }
     seam_append_setting_args(args, cfg, opts);
     return 0;
