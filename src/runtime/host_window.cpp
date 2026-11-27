@@ -3360,6 +3360,13 @@ int HostWindow::volume() const {
     return static_cast<const Backend*>(impl_)->volume;
 }
 
+void HostWindow::save_launcher_setting(const char* key, int value) {
+    if (!open_ || !impl_ || !key) return;
+    auto* b = static_cast<Backend*>(impl_);
+    if (b->launcher_config_path.empty()) return;
+    save_launcher_keys(b->launcher_config_path, {{key, std::to_string(value)}});
+}
+
 int HostWindow::window_scale() const {
     if (!open_ || !impl_) return 1;
     return static_cast<const Backend*>(impl_)->scale;
@@ -4292,6 +4299,7 @@ void HostWindow::set_fullscreen(int /*mode*/) {}
 int  HostWindow::fullscreen() const { return 0; }
 void HostWindow::adjust_scale(int /*delta*/) {}
 void HostWindow::set_volume(int /*pct*/) {}
+void HostWindow::save_launcher_setting(const char*, int) {}
 int  HostWindow::volume() const { return 100; }
 int  HostWindow::window_scale() const { return 1; }
 void HostWindow::set_linear_filter(bool /*enabled*/) {}
