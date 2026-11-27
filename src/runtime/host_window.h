@@ -104,6 +104,11 @@ public:
     int  fullscreen() const;
     void adjust_scale(int delta);       // integer window scale, clamped 1..8
     void set_volume(int pct);           // 0..100, applied to pushed samples
+    // Remember a choice the player made in the in-game menu, under the key the
+    // launcher profile reads (config.ini [Launcher]): the next start, of this
+    // game or of another that shares the config, begins with it. The setters
+    // above do not save by themselves, because the command line calls them too.
+    void save_launcher_setting(const char* key, int value);
     int  volume() const;
     int  window_scale() const;
     void set_linear_filter(bool enabled);

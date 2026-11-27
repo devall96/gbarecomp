@@ -356,17 +356,25 @@ int runtime_ui_get(void* opaque, const RecompRuntimeUiItem* item, int* out) {
 int runtime_ui_set(void* opaque, const RecompRuntimeUiItem* item, int value) {
     auto* c = static_cast<RuntimeUiContext*>(opaque);
     if (!c || !c->window || !item) return 0;
-    if (std::strcmp(item->key, RECOMP_RUNTIME_UI_KEY_FULLSCREEN) == 0) c->window->set_fullscreen(value);
-    else if (std::strcmp(item->key, RECOMP_RUNTIME_UI_KEY_WINDOW_SCALE) == 0)
+    // Fullscreen, window scale, smoothing and volume are remembered under the
+    // launcher profile's own keys, so a choice made here holds at the next
+    // start (and in any other game that shares the config).
+    if (std::strcmp(item->key, RECOMP_RUNTIME_UI_KEY_FULLSCREEN) == 0) {
+        c->window->set_fullscreen(value);
+        c->window->save_launcher_setting("fullscreen", c->window->fullscreen());
+    } else if (std::strcmp(item->key, RECOMP_RUNTIME_UI_KEY_WINDOW_SCALE) == 0) {
         c->window->adjust_scale(value - c->window->window_scale());
+        c->window->save_launcher_setting("scale", c->window->window_scale());
+    }
     else if (std::strcmp(item->key, RECOMP_RUNTIME_UI_KEY_VIEW_MODE) == 0) {
         c->view_mode = value;
         c->view_mode_dirty = true;
     } else if (std::strcmp(item->key, RECOMP_RUNTIME_UI_KEY_RESOLUTION_SCALE) == 0 && c->internal_resolution)
         *c->internal_resolution = std::clamp(value, 1, int(gba::GbaHighResolutionFrame::kMaxScale));
-    else if (std::strcmp(item->key, RECOMP_RUNTIME_UI_KEY_LINEAR_FILTER) == 0)
+    else if (std::strcmp(item->key, RECOMP_RUNTIME_UI_KEY_LINEAR_FILTER) == 0) {
         c->window->set_linear_filter(value != 0);
-    else if (std::strcmp(item->key, RECOMP_RUNTIME_UI_KEY_INTEGER_SCALE) == 0)
+        c->window->save_launcher_setting("linear_filter", value != 0 ? 1 : 0);
+    } else if (std::strcmp(item->key, RECOMP_RUNTIME_UI_KEY_INTEGER_SCALE) == 0)
         c->window->set_integer_scale(value != 0);
     else if (std::strcmp(item->key, GBARECOMP_UI_KEY_SCANLINES) == 0)
         c->window->set_scanlines(value != 0, c->window->scanline_strength());
@@ -390,9 +398,10 @@ int runtime_ui_set(void* opaque, const RecompRuntimeUiItem* item, int value) {
         c->window->set_fast_boot(value != 0);
     else if (std::strcmp(item->key, RECOMP_RUNTIME_UI_KEY_AUDIO) == 0)
         c->window->set_audio_enabled(value != 0);
-    else if (std::strcmp(item->key, RECOMP_RUNTIME_UI_KEY_VOLUME) == 0)
+    else if (std::strcmp(item->key, RECOMP_RUNTIME_UI_KEY_VOLUME) == 0) {
         c->window->set_volume(value);
-    else if (std::strcmp(item->key, GBARECOMP_UI_KEY_STATE_SLOT) == 0)
+        c->window->save_launcher_setting("volume", c->window->volume());
+    } else if (std::strcmp(item->key, GBARECOMP_UI_KEY_STATE_SLOT) == 0)
         c->state_slot = std::clamp(value, 1, c->state_slot_count);
     else if (std::strcmp(item->key, GBARECOMP_UI_KEY_FPS) == 0)
         c->window->set_fps_readout(value != 0);

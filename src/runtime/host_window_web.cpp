@@ -523,3 +523,5 @@ void web_notify_storage_write(WebStorageWrite kind,bool ok) {
     MAIN_THREAD_ASYNC_EM_ASM({ globalThis.GbrSaves?.onWrite($0,$1); },static_cast<int>(kind),ok?1:0);
 }
 }
+
+void gbarecomp::HostWindow::save_launcher_setting(const char*, int) {}
