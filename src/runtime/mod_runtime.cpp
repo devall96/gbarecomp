@@ -1,8 +1,12 @@
+#include <recomp_mod/archive.hpp>
 #include "mod_runtime.h"
+#include "rom_input.h"
 #include "gba_high_resolution.h"
 #include "codebreaker.h"
 #include "mod_function_hooks.h"
 #include "asset_picker.h"
+#include "diagnostic_replay_setting.h"
+#include "mod_diagnostics.h"
 
 #include "../gba/crc32.h"
 #include "../gba/foreign_presentation_internal.h"
@@ -26,6 +30,7 @@
 #include <fstream>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -187,6 +192,7 @@ std::vector<GBAModActivationCallback>& reset_callbacks() {
 
 struct Runtime {
     fs::path root;
+    fs::path state_root;
     std::string game_id;
     std::string rom_sha1;
     std::map<std::string, std::map<std::string, Package>> packages;
@@ -798,7 +804,8 @@ RequiredAssetPickerSpec required_asset_spec(const RequiredAsset& asset) {
     result.dialog_filter = asset.name + " (" + patterns.str() + ")";
     result.dialog_filter.push_back('\0');
     result.dialog_filter += patterns.str();
-    result.dialog_filter += "\0All Files (*.*)\0*.*\0";
+    constexpr char all_files[] = "\0All Files (*.*)\0*.*\0";
+    result.dialog_filter.append(all_files, sizeof(all_files) - 1);
     result.dialog_title = "Select " + asset.name;
     result.spec.cache_filename = "";
     result.spec.expected_size = static_cast<size_t>(asset.expected_size);
@@ -953,7 +960,7 @@ bool scan(Runtime& runtime, std::string* error) {
 
 bool load_state(Runtime& runtime, std::string* error) {
     runtime.selections.clear();
-    const fs::path path = runtime.root / "state.toml";
+    const fs::path path = runtime.state_root / "state.toml";
     if (!fs::exists(path)) return true;
     std::ifstream file(path);
     if (!file) {
@@ -1057,7 +1064,7 @@ std::string quote_toml(const std::string& value) {
 
 bool save_state(Runtime& runtime, std::string* error) {
     std::error_code ec;
-    fs::create_directories(runtime.root, ec);
+    fs::create_directories(runtime.state_root, ec);
     // Unique temp per process: concurrent launches (parallel harnesses,
     // multiple instances) publish the same derived state. A shared temp name
     // let one process's rename consume another's file (ENOENT), whose retry
@@ -1069,8 +1076,8 @@ bool save_state(Runtime& runtime, std::string* error) {
     const auto publish_pid = static_cast<unsigned long long>(::getpid());
 #endif
     const fs::path temp =
-        runtime.root / ("state.toml." + std::to_string(publish_pid) + ".tmp");
-    const fs::path output = runtime.root / "state.toml";
+        runtime.state_root / ("state.toml." + std::to_string(publish_pid) + ".tmp");
+    const fs::path output = runtime.state_root / "state.toml";
     std::ofstream file(temp, std::ios::trunc);
     if (!file) {
         set_error(error, "cannot write mod state");
@@ -1120,6 +1127,38 @@ bool save_state(Runtime& runtime, std::string* error) {
         return false;
     }
     return true;
+}
+
+const Package* diagnostic_replay_package(Runtime& runtime) {
+    const Package* package = selected_package(runtime, kDiagnosticReplayPackage);
+    return package && target_matches(*package, runtime) &&
+        find_feature(*package, kDiagnosticReplayFeature) ? package : nullptr;
+}
+
+std::optional<bool> legacy_diagnostic_replay_selection(const Runtime& runtime) {
+    const auto package = runtime.selections.find("gba.diagnostics");
+    if (package == runtime.selections.end()) return std::nullopt;
+    const auto feature = package->second.features.find("recording");
+    if (feature == package->second.features.end() || !feature->second.has_enabled)
+        return std::nullopt;
+    return feature->second.enabled;
+}
+
+bool import_legacy_diagnostic_replay(Runtime& runtime, std::string* error) {
+    const Package* package = diagnostic_replay_package(runtime);
+    if (!package) return true;
+    auto& selection = package_selection(runtime, *package)
+        .features[kDiagnosticReplayFeature];
+    if (selection.has_enabled) return true;
+    // An explicit package choice takes precedence over the older config fallback.
+    auto legacy = legacy_diagnostic_replay_selection(runtime);
+    if (!legacy.has_value())
+        legacy = diagnostic_replay_saved_setting(
+            (runtime.state_root.parent_path() / "config.ini").string());
+    if (!legacy.has_value()) return true;
+    selection.enabled = *legacy;
+    selection.has_enabled = true;
+    return save_state(runtime, error);
 }
 
 bool read_file(const fs::path& path, std::vector<uint8_t>& out,
@@ -1810,6 +1849,45 @@ int provider_commit(void*, const char* image_path) {
     return 1;
 }
 
+int provider_commit_netplay(void*, const char*) {
+    Runtime& runtime = state();
+    Runtime saved;
+    saved.root = runtime.root;
+    saved.state_root = runtime.state_root;
+    if (!load_state(saved, &runtime.error)) return 0;
+    // Only the host recording choice may be committed from a vanilla lobby.
+    // Staged presentation/gameplay choices must not overwrite offline choices.
+    if (const Package* package = diagnostic_replay_package(runtime)) {
+        const auto& choice = package_selection(runtime, *package)
+            .features[kDiagnosticReplayFeature];
+        if (choice.has_enabled) {
+            auto& destination = saved.selections[kDiagnosticReplayPackage];
+            auto& feature = destination.features[kDiagnosticReplayFeature];
+            const bool changed = !feature.has_enabled ||
+                feature.enabled != choice.enabled;
+            if (destination.version.empty()) destination.version = package->version;
+            feature.enabled = choice.enabled;
+            feature.has_enabled = true;
+            if (changed && !save_state(saved, &runtime.error)) return 0;
+        }
+    }
+    runtime.selections = std::move(saved.selections);
+    runtime.committed = {};
+    runtime.committed_options.clear();
+    runtime.committed_asset_paths.clear();
+    runtime.committed_cheats.clear();
+    runtime.adaptive_view_enabled = false;
+    runtime.internal_resolution = 0;
+    runtime.view_width = 0;
+    runtime.diagnostic_replay_enabled =
+        mod_runtime_saved_diagnostic_replay_enabled(runtime.state_root);
+    gba_mod_disable_all_function_hooks();
+    gba_mod_audio_reset();
+    gba::foreign_presentation_internal::clear();
+    runtime.error.clear();
+    return 1;
+}
+
 const char* provider_error(void*) {
     return state().error.c_str();
 }
@@ -1947,6 +2025,96 @@ int provider_diagnostic_count(void*, const char* package_id,
         });
 }
 
+int provider_resource_count(void*, const char* package_id,
+                            const char* feature_id) {
+    if (!package_id || !feature_id) return 0;
+    const Package* package = selected_package(state(), package_id);
+    if (!package || !target_matches(*package, state()) ||
+        !find_feature(*package, feature_id)) return 0;
+    return (int)std::count_if(package->required_assets.begin(),
+        package->required_assets.end(), [&](const RequiredAsset& asset) {
+            return asset.feature_id == feature_id;
+        });
+}
+
+int provider_resource_get(void*, const char* package_id,
+                          const char* feature_id, int index,
+                          RecompLauncherCModResource* out) {
+    if (!out || index < 0 ||
+        !provider_resource_count(nullptr, package_id, feature_id)) return 0;
+    const Package& package = *selected_package(state(), package_id);
+    for (const RequiredAsset& asset : package.required_assets) {
+        if (asset.feature_id != feature_id || index-- != 0) continue;
+        std::memset(out, 0, sizeof(*out));
+        copy_text(out->id, asset.id);
+        copy_text(out->label, asset.name);
+        copy_text(out->description, asset.purpose);
+        copy_text(out->file_description, asset.name);
+        std::string patterns;
+        for (const std::string& extension : asset.extensions) {
+            if (!patterns.empty()) patterns += ',';
+            patterns += "*." + extension;
+        }
+        copy_text(out->file_patterns, patterns);
+        copy_text(out->format, "file");
+        out->required = 1;
+        const auto& paths = package_selection(state(), package).asset_paths;
+        const auto path = paths.find(asset.id);
+        if (path != paths.end()) copy_text(out->path, path->second);
+        const Feature& feature = *find_feature(package, feature_id);
+        // Validation runs on edits and again at commit. Getters must not hash
+        // a potentially large source file on every launcher drawing frame.
+        out->verified = out->path[0] && feature_enabled(state(), package, feature);
+        copy_text(out->status, out->path[0] ? "Selected; checked when enabled."
+                                          : "Select the required file.");
+        for (const Diagnostic& diagnostic : state().validation.diagnostics) {
+            if (diagnostic.package_id == package_id &&
+                diagnostic.feature_id == feature_id &&
+                diagnostic.resource == "asset:" + asset.id) {
+                out->verified = 0;
+                copy_text(out->status, diagnostic.message);
+            }
+        }
+        if (out->verified) copy_text(out->status, "Selected file verified.");
+        return 1;
+    }
+    return 0;
+}
+
+int provider_resource_set_path(void*, const char* package_id,
+                               const char* feature_id,
+                               const char* resource_id, const char* path) {
+    if (!resource_id || !path ||
+        !provider_resource_count(nullptr, package_id, feature_id)) return 0;
+    Runtime& runtime = state();
+    const Package& package = *selected_package(runtime, package_id);
+    for (const RequiredAsset& asset : package.required_assets) {
+        if (asset.feature_id != feature_id || asset.id != resource_id) continue;
+        if (*path) {
+            RequiredAssetPickerSpec spec = required_asset_spec(asset);
+            bind_required_asset_spec(&spec);
+            AssetResult result = validate_asset_path(path, spec.spec);
+            if (!result.ok) { runtime.error = result.error; return 0; }
+        }
+        auto& paths = package_selection(runtime, package).asset_paths;
+        const auto before = paths.find(asset.id);
+        const bool had_path = before != paths.end();
+        const std::string old_path = had_path ? before->second : std::string{};
+        if (*path) paths[asset.id] = path;
+        else paths.erase(asset.id);
+        if (!save_state(runtime, &runtime.error)) {
+            if (had_path) paths[asset.id] = old_path;
+            else paths.erase(asset.id);
+            return 0;
+        }
+        refresh_validation();
+        runtime.error.clear();
+        return 1;
+    }
+    runtime.error = "Unknown required file.";
+    return 0;
+}
+
 int provider_diagnostic_get(
     void*, const char* package_id, const char* feature_id,
     int index, RecompLauncherCModDiagnostic* out) {
@@ -1994,6 +2162,10 @@ RecompLauncherCModProvider provider = {
     provider_diagnostic_get,
     ".gbamod",
     "GBA mod package",
+    provider_commit_netplay,
+    provider_resource_count,
+    provider_resource_get,
+    provider_resource_set_path,
 };
 #endif
 
@@ -2026,7 +2198,8 @@ bool mod_runtime_zip_read_file(const std::vector<uint8_t>& zip,
 bool mod_runtime_initialize(const fs::path& root,
                             const std::string& game_id,
                             const std::string& rom_sha1,
-                            std::string* error) {
+                            std::string* error,
+                            const fs::path& state_root) {
     // Reinitialization is an authorization boundary too.  A malformed or
     // rejected new catalog cannot retain a prior plugin's producer callback or
     // native-output policy while the runtime is deciding what is committed.
@@ -2039,6 +2212,7 @@ bool mod_runtime_initialize(const fs::path& root,
     runtime.committed_options.clear();
     runtime.committed_cheats.clear();
     runtime.root = root;
+    runtime.state_root = state_root.empty() ? root : state_root;
     runtime.game_id = game_id;
     runtime.rom_sha1 = rom_sha1;
     if (game_id.empty() || !valid_sha1(rom_sha1)) {
@@ -2046,7 +2220,8 @@ bool mod_runtime_initialize(const fs::path& root,
         return false;
     }
     if (!scan(runtime, &runtime.error) ||
-        !load_state(runtime, &runtime.error)) {
+        !load_state(runtime, &runtime.error) ||
+        !import_legacy_diagnostic_replay(runtime, &runtime.error)) {
         set_error(error, runtime.error);
         return false;
     }
@@ -2100,7 +2275,19 @@ bool mod_runtime_commit_impl(const fs::path& rom_path, bool allow_picker,
     runtime.committed_cheats.clear();
     if (!rom_path.empty()) {
         std::string digest;
-        if (!sha1_file(rom_path, digest, &runtime.error)) {
+        if (rom_archives_available()) {
+            // The selected path can be a container. Verify the same decoded
+            // identity as the launcher/runtime, without extracting it.
+            const auto utf8 = rom_path.u8string();
+            std::vector<std::uint8_t> rom;
+            if (!read_rom_input(std::string(utf8.begin(), utf8.end()),
+                                runtime.rom_sha1.c_str(), &rom, &runtime.error)) {
+                set_error(error, runtime.error);
+                return false;
+            }
+            digest = gba::sha1(rom.data(), rom.size()).hex();
+        } else if (!sha1_file(rom_path, digest, &runtime.error)) {
+            // Raw-only consumers retain the original streaming/size policy.
             set_error(error, runtime.error);
             return false;
         }
@@ -2114,6 +2301,7 @@ bool mod_runtime_commit_impl(const fs::path& rom_path, bool allow_picker,
     // Only the launcher provider's Commit action may open a picker. Normal
     // runtime/headless commits remain noninteractive and fail closed.
     if (!resolve_required_assets(runtime, allow_picker, &runtime.error)) {
+        runtime.validation = validate(runtime);
         set_error(error, runtime.error);
         return false;
     }
@@ -2162,6 +2350,21 @@ bool mod_runtime_commit(const fs::path& rom_path, std::string* error) {
     return mod_runtime_commit_impl(rom_path, false, error);
 }
 
+int mod_runtime_saved_diagnostic_replay_enabled(const fs::path& root) {
+    Runtime saved;
+    saved.root = root;
+    saved.state_root = root;
+    if (!load_state(saved, nullptr)) return -1;
+    const auto package = saved.selections.find(kDiagnosticReplayPackage);
+    if (package != saved.selections.end()) {
+        const auto feature = package->second.features.find(kDiagnosticReplayFeature);
+        if (feature != package->second.features.end() && feature->second.has_enabled)
+            return feature->second.enabled ? 1 : 0;
+    }
+    const auto legacy = legacy_diagnostic_replay_selection(saved);
+    return legacy.has_value() ? (*legacy ? 1 : 0) : -1;
+}
+
 void mod_runtime_activate_plugins() {
     Runtime& runtime = state();
     if (!runtime.initialized) return;
@@ -2193,6 +2396,13 @@ void mod_runtime_activate_plugins() {
             }
         } close_stream_activation;
         plugin.callback();
+    }
+    // Host recording has its own visible control. Apply it last so a
+    // presentation reset/activation cannot couple recording to its choice.
+    if (const Package* package = diagnostic_replay_package(runtime)) {
+        const Feature& feature = *find_feature(*package, kDiagnosticReplayFeature);
+        (void)gba_mod_set_diagnostic_replay_enabled(
+            feature_enabled(runtime, *package, feature) ? 1 : 0);
     }
 }
 

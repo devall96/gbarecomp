@@ -1,3 +1,4 @@
+#include <recomp_persistence/atomic_file.h>
 // runtime.cpp - shared BIOS+ROM runner for generated game binaries.
 //
 // This translation unit is itself interpreter-free: it initializes the
@@ -21,6 +22,7 @@
 
 #include "runtime.h"
 #include "game_module.h"
+#include "player_config.h"
 #include "suspend_guard.h"
 #include "multiplayer_launch.h"
 #include "view_config.h"
@@ -33,6 +35,7 @@
 #include "gba_rom_header.h"
 #include "host_platform.h"
 #include "host_window.h"
+#include "host_capture.h"
 #include "color_lut.h"
 #include "touch_input.h"
 #include "runtime_arm.h"
@@ -49,6 +52,7 @@
 #include "../gba/sha1.h"
 #include "mod_rom_data.h"
 #include "diagnostic_replay.h"
+#include "mod_diagnostics.h"
 #include "replay_writer.h"
 #include "snapshot.h"
 #include "file_replace.h"
@@ -61,6 +65,7 @@
 #include "ws_sidecar.h"
 #if defined(GBARECOMP_RUNTIME_UI)
 #include "recomp_runtime_ui.h"
+#include "touch_controls_ui.h"
 #endif
 
 #include <algorithm>
@@ -151,6 +156,7 @@ struct Args {
     std::string config = GBARECOMP_DEFAULT_GAME_CONFIG;
     std::string game_short_name;
     std::string bios;
+    bool bios_from_cli = false;
     std::string bios_sha1 = gba::GbaBios::kExpectedSha1;
     // SHA-1 is the gate (40 hex chars, way stronger than a 32-bit
     // CRC). CRC32 is left at 0 = "no check" — the asset picker will
@@ -196,7 +202,7 @@ struct Args {
     // --fullscreen=<0|1|2> selects explicitly.
     int fullscreen = 0;
     int  volume = 100;            // --volume 0..100: pushed-sample gain
-    int  audio_freq = 48000;      // --audio-freq: host output rate (Hz)
+    int  audio_rate = 48000;      // --audio-rate: host output rate (Hz); source PCM keeps its true rate
     bool linear_filter = false;   // --linear-filter 1: linear texture scaling
     bool integer_scale = false;
     bool scanlines = false;
@@ -250,6 +256,7 @@ struct Args {
     // injection, game extensions and savestates queued to the frame boundary,
     // while the window keeps running normally (device/emulator validation).
     int tcp_observe_port = 0;
+    bool start_paused = false;
 };
 
 #if defined(GBARECOMP_RUNTIME_UI)
@@ -325,6 +332,8 @@ int runtime_ui_get(void* opaque, const RecompRuntimeUiItem* item, int* out) {
     else if (std::strcmp(item->key, RECOMP_RUNTIME_UI_KEY_VOLUME) == 0) *out = c->window->volume();
     else if (std::strcmp(item->key, GBARECOMP_UI_KEY_STATE_SLOT) == 0) *out = c->state_slot;
     else if (std::strcmp(item->key, GBARECOMP_UI_KEY_FPS) == 0) *out = c->window->fps_readout();
+    else if (std::strcmp(item->key, kTouchControlsUiKey) == 0)
+        return touch_controls_ui_get(c->window, out);
     else if (std::strcmp(item->key, GBARECOMP_UI_KEY_AUDIO_ENHANCED) == 0 && c->audio)
         *out = c->audio->shadow_enabled();
     else if (std::strcmp(item->key, GBARECOMP_UI_KEY_ASSIST_ENABLED) == 0)
@@ -387,6 +396,8 @@ int runtime_ui_set(void* opaque, const RecompRuntimeUiItem* item, int value) {
         c->state_slot = std::clamp(value, 1, c->state_slot_count);
     else if (std::strcmp(item->key, GBARECOMP_UI_KEY_FPS) == 0)
         c->window->set_fps_readout(value != 0);
+    else if (std::strcmp(item->key, kTouchControlsUiKey) == 0)
+        return touch_controls_ui_set(c->window, value);
     else if (std::strcmp(item->key, GBARECOMP_UI_KEY_AUDIO_ENHANCED) == 0 && c->audio) {
         runtime_mmio_catch_up();
         c->audio->set_shadow_enabled(value != 0);
@@ -769,17 +780,8 @@ bool write_file(const std::string& path, const std::vector<uint8_t>& bytes,
         }
     }
 
-    std::ofstream f(std::filesystem::u8path(path), std::ios::binary | std::ios::trunc);
-    if (!f) {
-        if (err) *err = "could not open save file for write " + path;
-        return false;
-    }
-    if (!bytes.empty()) {
-        f.write(reinterpret_cast<const char*>(bytes.data()),
-                static_cast<std::streamsize>(bytes.size()));
-    }
-    if (!f) {
-        if (err) *err = "could not write save file " + path;
+    if (!recomp_atomic_file_store(path.c_str(), bytes.data(), bytes.size())) {
+        if (err) *err = "could not publish save file " + path;
         return false;
     }
     return true;
@@ -898,7 +900,10 @@ constexpr std::string_view kCliValueFlags[] = {
     "--save",        "--save-path",     "--gyro-sensitivity",
     "--sharp-filter", "--linear-filter", "--affine-filter", "--internal-resolution", "--screen",
     "--integer-scale", "--scanlines", "--scanline-strength",
-    "--volume",      "--replay-diagnostic", "--state-dir",  "--audio-freq",
+    "--volume",      "--audio-rate",    "--replay-diagnostic", "--state-dir",
+    "--capture-out", "--capture-size",  "--capture-from",  "--capture-to",
+    "--capture-every", "--capture-format", "--capture-wav", "--input-script",
+    "--exit-at-frame", "--audio-freq",
 };
 
 bool cli_flag_takes_value(std::string_view flag) {
@@ -980,6 +985,18 @@ bool parse_cli(int argc, char** argv, Args* args, std::string* err) {
             return argv[++i];
         };
 
+        {   // --capture-*, --input-script, --exit-at-frame (host_capture.h):
+            // unattended presented-frame capture in a never-shown window.
+            const int before = i;
+            if (gbarecomp::capture::parse_arg(argc, argv, &i)) {
+                args->window = true;
+                args->window_set = true;
+                args->uncapped = true;
+                args->quiet = true;
+                continue;
+            }
+            if (i != before) return false;
+        }
         if (s == "--config") {
             if (!need_value("--config")) return false;
             continue;
@@ -988,6 +1005,7 @@ bool parse_cli(int argc, char** argv, Args* args, std::string* err) {
             const char* v = need_value("--bios");
             if (!v) return false;
             args->bios = v;
+            args->bios_from_cli = true;
             continue;
         }
         if (s == "--rom") {
@@ -1104,6 +1122,7 @@ bool parse_cli(int argc, char** argv, Args* args, std::string* err) {
             args->view_density = true;
             continue;
         }
+        if (s == "--start-paused") { args->start_paused = true; continue; }
         if (s == "--tcp-observe") {
             const char* v = need_value("--tcp-observe");
             if (!v) return false;
@@ -1164,11 +1183,11 @@ bool parse_cli(int argc, char** argv, Args* args, std::string* err) {
             args->fullscreen = v;
             continue;
         }
-        if (s == "--audio-freq") {
-            const char* v = need_value("--audio-freq");
-            if (!v) return false;
-            if (!parse_int(v, &args->audio_freq) || args->audio_freq < 8000 || args->audio_freq > 192000) {
-                if (err) *err = "invalid --audio-freq value (expected 8000..192000)";
+        if (s == "--audio-rate" || s == "--audio-freq") {
+            const char* value = need_value("--audio-rate");
+            if (!value) return false;
+            if (!parse_int(value, &args->audio_rate) || args->audio_rate < 8000 || args->audio_rate > 192000) {
+                if (err) *err = "invalid --audio-rate value (expected 8000..192000 Hz)";
                 return false;
             }
             continue;
@@ -1444,7 +1463,17 @@ bool resolve_native_save_override(int argc, char** argv, const RunOptions& opts,
     return true;
 }
 
+bool has_recompiled_bios() {
+#if defined(GBARECOMP_HAVE_BIOS_RECOMP)
+    return true;
+#else
+    return false;
+#endif
+}
+
 int run_game(int argc, char** argv, const RunOptions& opts) {
+    const auto player_dir = player_config_directory(
+        opts, argc > 0 && argv ? argv[0] : nullptr);
     runtime_select_native_program(nullptr);
     // Game runners install this before entering run_game(). Clear it on every
     // return path so a later game launched in the same process cannot call a
@@ -1556,7 +1585,8 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
             executable.has_parent_path() ? executable.parent_path()
                                          : std::filesystem::path(".");
         if (!mod_runtime_initialize(executable_dir / "mods",
-                                    opts.mod_game_id, args.rom_sha1, &err)) {
+                                    opts.mod_game_id, args.rom_sha1, &err,
+                                    player_dir / "mods")) {
             std::fprintf(stderr,
                          "[gbarecomp:runtime] mods unavailable: %s\n",
                          err.c_str());
@@ -1569,38 +1599,44 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
     // Keep each validated byte snapshot through machine construction. Reopening
     // the path would repeat I/O and hashing, and could load different bytes.
     gba::GbaBios bios;
+    const bool require_bios_image = has_recompiled_bios() || netplay;
     std::vector<uint8_t> resolved_rom_bytes;
     std::string resolved_rom_sha1;
 
-    // Resolve BIOS via the picker chain (argv path -> sidecar cache ->
-    // Win32 file dialog). Released binaries don't ship a default path
-    // that exists, so the picker is what makes a fresh install work
-    // without a CLI argument. CRC32 + SHA-1 mismatch is a soft warning
-    // so the user can boot with an uncatalogued region/revision; wrong
-    // size is a hard fail (see asset_picker.cpp).
+    // Netplay and builds with linked firmware still require the dump.
+    // On a standalone native build, prefer the player's configured image
+    // when available. An explicit empty path selects the native mode.
     {
         AssetSpec spec;
         spec.display_name   = "GBA BIOS";
         spec.dialog_filter  = "GBA BIOS (*.bin;*.BIN)\0*.bin;*.BIN\0"
                               "All Files (*.*)\0*.*\0";
         spec.dialog_title   = "Select your GBA BIOS dump (gba_bios.bin)";
-        spec.cache_filename = "bios.cfg";
+        const auto cache_path = player_config_file(
+            player_dir, opts.launcher_bios_cache_filename, "bios.cfg").string();
+        spec.cache_filename = cache_path.c_str();
         spec.expected_size  = gba::GbaBios::kSize;
         spec.expected_sha1  = args.bios_sha1.empty()
                                 ? gba::GbaBios::kExpectedSha1
                                 : args.bios_sha1.c_str();
         spec.expected_crc32 = args.bios_crc32;
-        auto r = resolve_asset(args.bios, spec, argv[0]);
-        if (!r.ok) {
+        spec.allow_dialog   = require_bios_image;
+        AssetResult r;
+        if (require_bios_image || !args.bios_from_cli) {
+            r = resolve_asset(args.bios, spec, argv[0]);
+        } else if (!args.bios.empty()) {
+            r = validate_asset_path(args.bios, spec);
+        }
+        if (!r.ok && (require_bios_image || !r.error.empty())) {
             std::fprintf(stderr,
                          "[gbarecomp:runtime] BIOS resolution failed: %s\n",
                          r.error.c_str());
             return 1;
         }
         args.bios = r.path;
-        // Preserve the picker policy for noncanonical BIOS dumps: load the
-        // exact validated snapshot without imposing another hash gate.
-        if (!bios.load_from_bytes(r.bytes.data(), r.bytes.size(), std::string{}, &err)) {
+        // Preserve the picker policy for noncanonical BIOS dumps. A native
+        // session with no dump has no image to load or pass to the overlay loader.
+        if (r.ok && !bios.load_from_bytes(r.bytes.data(), r.bytes.size(), std::string{}, &err)) {
             std::fprintf(stderr, "[gbarecomp:runtime] %s\n", err.c_str());
             return 1;
         }
@@ -1623,9 +1659,12 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
         spec.dialog_filter  = "GBA ROM (*.gba;*.GBA)\0*.gba;*.GBA\0"
                               "All Files (*.*)\0*.*\0";
         spec.dialog_title   = "Select the game ROM (.gba)";
-        spec.cache_filename = "rom.cfg";
+        const auto cache_path = player_config_file(
+            player_dir, opts.launcher_rom_cache_filename, "rom.cfg").string();
+        spec.cache_filename = cache_path.c_str();
         spec.expected_size  = 0;  // GBA ROMs vary in size; SHA-1 covers it
         spec.expected_sha1  = args.rom_sha1.c_str();
+        spec.allow_rom_archives = opts.enable_rom_archives;
         spec.expected_crc32 = args.rom_crc32;
         auto r = resolve_asset(args.rom, spec, argv[0]);
         if (!r.ok) {
@@ -1700,7 +1739,7 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
             boot.rom_path=args.rom; boot.bios_path=args.bios;
             boot.title=opts.builtin_game_name ? opts.builtin_game_name : "GBA";
             boot.screen=args.screen; boot.scale=args.scale; boot.fullscreen=args.fullscreen;
-            boot.volume=args.volume; boot.linear_filter=args.linear_filter;
+            boot.volume=args.volume; boot.audio_rate=args.audio_rate; boot.linear_filter=args.linear_filter;
             boot.sharp_filter=args.sharp_filter; boot.show_fps=opts.show_fps_by_default;
             boot.affine_filter=args.affine_filter;
             boot.internal_resolution=args.internal_resolution;
@@ -1713,7 +1752,7 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
                 throw std::runtime_error(err);
             boot.local_save=args.save_path;
             if (boot.local_save.empty()) { boot.local_save=args.rom; boot.local_save.replace_extension(".sav"); }
-            boot.config_directory=std::filesystem::absolute(argv[0]).parent_path();
+            boot.config_directory = player_dir;
             return opts.netplay->run(*opts.netplay,boot);
         } catch (const std::exception& e) {
             std::fprintf(stderr,"[gbarecomp:netplay] %s\n",e.what());
@@ -1722,8 +1761,10 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
     }
 
     if (!args.quiet) {
-        std::printf("bios_loaded sha1=%s size=%zu\n",
-                    bios.sha1_hex().c_str(), gba::GbaBios::kSize);
+        if (bios.loaded()) {
+            std::printf("bios_loaded sha1=%s size=%zu\n",
+                        bios.sha1_hex().c_str(), gba::GbaBios::kSize);
+        }
         std::printf("rom_loaded sha1=%s size=%zu title=\"%s\" code=%s "
                     "entry=0x%08x save=%s signature=%s\n",
                     rom_sha1.c_str(), rom.size(), header.game_title.c_str(),
@@ -1777,13 +1818,11 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
             rom_sha1.c_str(), args.save_path.c_str());
     }
     // Declarative mod cheats ([[cheat]] records of enabled features). They
-    // mutate guest RAM, so they run only in a single-player session whose
-    // catalog committed them: netplay never loads the catalog (and returned
-    // above in any case), and a diagnostic replay must reproduce the recorded
-    // session, which capture never records with cheats active.
+    // run in an offline session whose catalog committed them. Playback loads
+    // the recorded catalog state and must execute the same programs at the
+    // same frame boundary. Netplay never loads the catalog and returned above.
 #if defined(GBARECOMP_ENABLE_MODS)
     const bool mod_cheats_active = mods_ready && !netplay &&
-        args.replay_diagnostic.empty() &&
         mod_runtime_committed_cheat_count() > 0;
 #else
     const bool mod_cheats_active = false;
@@ -1799,7 +1838,8 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
         return 1;
     }
     ppu.set_internal_resolution(args.internal_resolution, opts.high_resolution_affine_provider);
-    bus.set_bios(&bios);
+    if (bios.loaded()) bus.set_bios(&bios);
+    else bus.enable_native_bios();
     bus.request_audio_shadow(args.audio_shadow);  // [audio].shadow default; env can override
 
     // BIOS backend select: LLE (recompiled BIOS, the default + oracle) vs HLE
@@ -1838,8 +1878,14 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
                 "cannot keep the BIOS intro in HLE mode\n");
         }
     }
-    gba::bios_hle_set_mode(args.bios_hle ? gba::BiosHleMode::On
-                                         : gba::BiosHleMode::Off);
+    if (bus.native_bios() && args.bios_skip_intro == 0) {
+        std::fprintf(stderr, "[gbarecomp:runtime] The GBA BIOS intro requires a firmware image and linked BIOS code.\n");
+        return 1;
+    }
+    const auto bios_mode = bus.native_bios() ? gba::BiosHleMode::Native :
+        (args.bios_hle ? gba::BiosHleMode::On : gba::BiosHleMode::Off);
+    gba::bios_hle_set_mode(bios_mode);
+    gba::bios_hle_set_interrupts_enabled(args.bios_hle);
     if (!args.quiet)
         std::printf("bios_backend=%s\n",
                     gba::bios_hle_mode_name(gba::bios_hle_mode()));
@@ -2401,7 +2447,7 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
     // GBARECOMP_SELFHEAL_RECOMPILE; no-op + a clear banner when off). The cache
     // is keyed by the cart SHA-1 so a different ROM gets a fresh DLL set; the
     // BIOS snapshot is the immutable code image for BIOS-region heals.
-    gbarecomp::overlay_loader_init("recomp_cache", rom_sha1, &bios);
+    gbarecomp::overlay_loader_init("recomp_cache", rom_sha1, bus.bios());
 
     // Widescreen Step B tilemap-provenance probe (debug-only; no-op unless
     // GBARECOMP_WS_PROBE_DRAWMETATILE is set). Installs the function-entry hook
@@ -2436,12 +2482,10 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
     // Pause hotkey (config.ini [KeyMap] Pause, default Shift+P): while set,
     // the run loop stops stepping the guest but keeps pumping input and
     // re-presenting the last frame.
-    bool host_paused = false;
+    bool host_paused = args.start_paused;
     bool focus_paused = false;   // host_paused set by the focus-loss rule
     // Windowed debugger control uses the normal host pause loop, keeping SDL
     // events, rendering and queued snapshots responsive while the guest stops.
-    std::atomic<bool> observer_pause_requested{false};
-    std::atomic<bool> observer_pause_parked{false};
 
     auto pump_idle = [&](uint32_t max_cycles) -> uint32_t {
         uint32_t chunk = ppu.cycles_until_next_event();
@@ -3354,41 +3398,34 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
     // the Windows timer-resolution bump doesn't apply to headless/TCP
     // batch runs (which intentionally run uncapped).
     std::optional<FramePacer> pacer;
-    // Windowed observe-mode TCP (see Args::tcp_observe_port). Savestate
-    // requests from its thread are executed by the main loop at the next
-    // present, the only point where machine state is consistent.
-    struct ObserverStateRequest {
-        bool save = false;
-        std::string path;
+    uint64_t last_presented_frame = ppu.frame_count();
+    // Marshal windowed commands to the frame boundary, including captures
+    // and memory mutations. While paused the native event loop keeps serving.
+    struct ObserverRequest {
+        std::string command, reply;
         bool done = false;
-        bool ok = false;
-        std::string err;
     };
     std::unique_ptr<debug::TcpDebugServer> observer;
+    debug::TcpDebugServer::Context observer_context;
     std::thread observer_thread;
     std::mutex observer_m;
     std::condition_variable observer_cv;
-    ObserverStateRequest* observer_pending = nullptr;
+    ObserverRequest* observer_pending = nullptr;
     bool observer_stopping = false;
-    auto observer_request = [&](bool save, const std::string& path,
-                                std::string& err) -> bool {
-        ObserverStateRequest r;
-        r.save = save;
-        r.path = path;
+    std::atomic<bool> observer_exited{false};
+    auto observer_request = [&](const std::string& command) -> std::string {
+        ObserverRequest r;
+        r.command = command;
         std::unique_lock<std::mutex> lk(observer_m);
-        if (observer_stopping || observer_pending) {
-            err = observer_stopping ? "shutting down" : "another request pending";
-            return false;
-        }
+        if (observer_stopping || observer_pending)
+            return "{\"ok\":false,\"error\":\"shutting down or request pending\"}";
         observer_pending = &r;
         observer_cv.wait(lk, [&] { return r.done || observer_stopping; });
         if (!r.done) {
             observer_pending = nullptr;
-            err = "shutting down";
-            return false;
+            return "{\"ok\":false,\"error\":\"shutting down\"}";
         }
-        err = r.err;
-        return r.ok;
+        return r.reply;
     };
     auto stop_observer = [&]() {
         if (!observer) return;
@@ -3426,12 +3463,12 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
 #endif
         );
 #endif
-        host_set_audio_rate(args.audio_freq);
+        host_set_audio_rate(args.audio_rate);
         if (!win.open(args.scale, ppu.render_width(), ppu.render_height(),
                       runtime_title,
                       args.screen.empty() ? nullptr : args.screen.c_str(),
                       args.linear_filter, args.sharp_filter,
-                      resize_view_enabled, opts.freely_resizable_window)) {
+                      resize_view_enabled, opts.freely_resizable_window, args.audio_rate)) {
             gbarecomp::overlay_loader_shutdown();
             runtime_shutdown();
             return 1;
@@ -3446,14 +3483,10 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
         sync_native_draw();
 #endif
         // Rebindable input: keybinds.ini (player buttons, recomp-ui generic
-        // format) + config.ini [KeyMap] (system hotkeys), both next to the
-        // exe. Missing files leave the built-in defaults.
+        // format) + config.ini [KeyMap] (system hotkeys), both in the config
+        // directory. Missing files leave the built-in defaults.
         {
-            std::string exe_dir = ".";
-            if (argc > 0 && argv[0] && argv[0][0]) {
-                std::filesystem::path p(argv[0]);
-                if (p.has_parent_path()) exe_dir = p.parent_path().string();
-            }
+            const std::string exe_dir = player_dir.string();
             win.set_ambient_bars_default(opts.ambient_bars_default);
             win.load_input_config(exe_dir.c_str(),
                                   opts.assist_tools_enabled_by_default,
@@ -3488,35 +3521,50 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
             octx.ppu = &ppu;
             octx.misses_query = []() { return gbarecomp::self_heal_misses_json(); };
             octx.extension = tcp_extension;
-            octx.savestate_save = [&](const std::string& p, std::string& e) {
-                return observer_request(true, p, e);
+            octx.savestate_save = do_savestate_save;
+            octx.savestate_load = [&](const std::string& path, std::string& error) {
+                const bool ok = do_savestate_load(path, error);
+                if (ok) {
+                    runtime_request_present_unwind();
+                    last_presented_frame = ppu.frame_count() - 1;
+                    if (pacer) pacer->reset();
+                }
+                return ok;
             };
-            octx.savestate_load = [&](const std::string& p, std::string& e) {
-                return observer_request(false, p, e);
+            octx.pause = [&]() {
+                host_paused = true;
+                bus.audio().discard_playback();
+                win.reset_audio();
             };
-            octx.pause = [&]() { observer_pause_requested.store(true); };
-            octx.resume = [&]() { observer_pause_requested.store(false); };
+            octx.resume = [&]() {
+                bus.audio().discard_playback();
+                win.reset_audio();
+                host_paused = false;
+                if (pacer) pacer->reset();
+            };
+            octx.quit = []() {}; // Socket thread acknowledges before signaling exit.
             octx.run_status = [&]() -> std::string {
-                char buf[192];
-                const bool parked = observer_pause_parked.load();
+                char buf[256];
                 std::snprintf(buf, sizeof(buf),
                     "{\"ok\":true,\"run\":\"%s\",\"parked\":%s,"
                     "\"pc\":\"0x%08X\",\"frame\":%llu,\"vblank_starts\":%llu}",
-                    parked ? "paused" : "windowed",
-                    parked ? "true" : "false",
+                    host_paused ? "paused" : "running", host_paused ? "true" : "false",
                     static_cast<unsigned>(g_cpu.R[15]),
                     static_cast<unsigned long long>(ppu.frame_count()),
                     static_cast<unsigned long long>(g_runtime_vblank_starts));
                 return std::string(buf);
             };
+            observer_context = octx;
+            octx.guest_request = observer_request;
             const int observe_port = args.tcp_observe_port;
             debug::TcpDebugServer* server_ptr = observer.get();
-            observer_thread = std::thread([server_ptr, octx, observe_port]() {
+            observer_thread = std::thread([&, server_ptr, octx, observe_port]() {
                 server_ptr->run(observe_port, octx);
+                observer_exited.store(true);
             });
             std::fprintf(stderr,
                          "[gbarecomp:runtime] windowed observe TCP on 127.0.0.1:%d "
-                         "(reads, touch_*, game commands, queued savestates, pause/resume; no step)\n",
+                         "(guest-thread commands, pause/resume, captures and savestates)\n",
                          observe_port);
         }
         if (args.fullscreen) win.set_fullscreen(args.fullscreen);
@@ -3822,6 +3870,9 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
             runtime_ui_extras.push_back(enhanced_item);
         }
 
+        if (win.touch_controls_available())
+            runtime_ui_extras.push_back(touch_controls_ui_item());
+
         RecompRuntimeUiItem fps_item{};
         fps_item.key         = GBARECOMP_UI_KEY_FPS;
         fps_item.section     = "Display";
@@ -3893,8 +3944,6 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
     };
     bool suspend_on_exit = false;  // OS termination keeps the marker
 
-    uint64_t last_presented_frame = ppu.frame_count();
-
     struct RewindPoint {
         uint64_t frame = 0;
         std::vector<uint8_t> state;
@@ -3961,7 +4010,16 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
     const char* input_record_env = std::getenv("GBARECOMP_INPUT_RECORD");
     const char* input_replay_env = std::getenv("GBARECOMP_INPUT_REPLAY");
     const bool input_record_requested = input_record_env && input_record_env[0];
-    const bool input_replay_requested = input_replay_env && input_replay_env[0];
+    std::vector<gbarecomp::capture::InputEvent> capture_script;
+    if (!gbarecomp::capture::load_script(&capture_script)) {
+        runtime_shutdown();
+        return 1;
+    }
+    gbarecomp::capture::set_png_writer(&write_png);
+    const bool capture_script_requested = !capture_script.empty();
+    const bool input_replay_requested =
+        (input_replay_env && input_replay_env[0]) || capture_script_requested;
+    uint64_t input_replay_base = 0;  // capture scripts count from the first run frame
     if (input_record_requested && input_replay_requested) {
         std::fprintf(stderr,
                      "[gbarecomp:runtime] GBARECOMP_INPUT_RECORD and "
@@ -3992,7 +4050,10 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
 
     std::vector<InputTraceEvent> input_replay_events;
     std::size_t input_replay_index = 0;
-    if (input_replay_requested) {
+    if (capture_script_requested) {
+        for (const auto& e : capture_script)
+            input_replay_events.push_back({e.frame, e.keyinput});
+    } else if (input_replay_requested) {
         std::ifstream replay(input_replay_env);
         if (!replay) {
             std::fprintf(stderr,
@@ -4038,7 +4099,7 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
 
     auto apply_input_replay = [&]() {
         if (!input_replay_requested) return;
-        const uint64_t frame = ppu.frame_count();
+        const uint64_t frame = ppu.frame_count() - input_replay_base;
         while (input_replay_index + 1 < input_replay_events.size() &&
                input_replay_events[input_replay_index + 1].frame <= frame) {
             ++input_replay_index;
@@ -4136,27 +4197,14 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
     auto pump_host_input = [&]() {
         if (!args.window) return;
         capture_rewind_point();
+        if (observer_exited.load()) host_quit = true;
         auto ev = win.pump();
         if (observer) {
-            // Observe-mode TCP savestate requests run here, at a present
-            // boundary on the guest thread.
             std::lock_guard<std::mutex> lk(observer_m);
             if (observer_pending && !observer_pending->done) {
-                ObserverStateRequest* r = observer_pending;
-                r->ok = r->save ? do_savestate_save(r->path, r->err)
-                                : do_savestate_load(r->path, r->err);
-                // A restore inside the present-in-place hook must not resume
-                // the guest in the pre-restore host call chain.
-                if (!r->save && r->ok) runtime_request_present_unwind();
-                if (!r->save && r->ok) {
-                    last_presented_frame = ppu.frame_count() - 1;
-                    if (pacer) pacer->reset();
-                }
-                std::printf("observer_savestate_%s path=\"%s\" ok=%d\n",
-                            r->save ? "saved" : "loaded", r->path.c_str(),
-                            r->ok ? 1 : 0);
-                std::fflush(stdout);
-                r->done = true;
+                ObserverRequest* request = observer_pending;
+                request->reply = debug::TcpDebugServer::execute(observer_context, request->command);
+                request->done = true;
                 observer_pending = nullptr;
                 observer_cv.notify_all();
             }
@@ -4601,12 +4649,11 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
     };
     auto service_host_pause = [&]() {
         bool waited = false;
-        while (!host_quit && args.window && (host_paused || observer_pause_requested.load()
+        while (!host_quit && args.window && (host_paused
 #if defined(GBARECOMP_WEB_HOST)
                 || win.auto_paused()
 #endif
                 )) {
-            observer_pause_parked.store(true);
 #if defined(GBARECOMP_WEB_HOST)
             win.report_paused(true);
             if (!waited) {
@@ -4630,7 +4677,6 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
 #endif
         }
-        observer_pause_parked.store(false);
         if (waited && pacer) pacer->reset();
 #if defined(GBARECOMP_WEB_HOST)
         win.report_paused(false);
@@ -4662,9 +4708,9 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
     // boundary that is identical in a live session and in playback; sessions
     // without that hook (GBARECOMP_PRESENT_IN_PLACE=0) are not captured.
     const std::filesystem::path diag_exe_path(argc > 0 && argv[0] ? argv[0] : "");
-    const std::filesystem::path diag_exe_dir =
-        diag_exe_path.has_parent_path() ? diag_exe_path.parent_path()
-                                        : std::filesystem::path(".");
+    const std::filesystem::path diag_exe_dir = player_dir;
+    const auto player_config = player_config_file(
+        player_dir, opts.launcher_config_filename, "config.ini");
     DiagnosticReplayConfig diag_config;
     diag_config.tag = diag_exe_path.stem().string();
     if (diag_config.tag.empty()) diag_config.tag = "gbarecomp";
@@ -4683,7 +4729,7 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
             diag_config.history_bytes = static_cast<std::size_t>(n) * 1024u * 1024u;
     }
     diag_config.sidecars = {
-        {(diag_exe_dir / "config.ini").string(), ".config.ini"},
+        {player_config.string(), ".config.ini"},
         {args.config, ".game.toml"},
         {(diag_exe_dir / "mods" / "state.toml").string(), ".mods.toml"},
         {args.save_path, ".sav"},
@@ -4840,8 +4886,13 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
         gbarecomp::overlay_set_adoption_mode(gbarecomp::OverlayAdoptionMode::Replay);
     } else {
         bool want = diagnostic_replay_setting(
-            (diag_exe_dir / "config.ini").string(), opts.diagnostic_replay_default);
+            player_config.string(), opts.diagnostic_replay_default);
 #if defined(GBARECOMP_ENABLE_MODS)
+        // Read only the host preference even when no gameplay catalog was
+        // activated. Catalog loading and activation remain disabled in netplay.
+        const int saved_recording = mod_runtime_saved_diagnostic_replay_enabled(
+            diag_exe_dir / "mods");
+        if (saved_recording >= 0) want = saved_recording != 0;
         if (mods_ready && gba_mod_diagnostic_replay_enabled() >= 0)
             want = gba_mod_diagnostic_replay_enabled() != 0;
 #endif
@@ -4852,19 +4903,18 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
                                  "while GBARECOMP_CHEATS is active\n");
             want = false;
         }
-        if (want && mod_cheats_active) {
-            std::fprintf(stderr, "[gbarecomp:diagnostics] replay capture disabled "
-                                 "while mod cheats are enabled\n");
-            want = false;
-        }
+        // Committed mod programs run at the same frame boundary during
+        // recording and replay; the existing mods-state sidecar retains the
+        // selected catalog settings. Honor the player's recording choice.
         if (want && args.window && args.tcp_port <= 0) {
-            if (present_in_place)
+            if (present_in_place) {
                 if (diag.start_recording(diag_config, diag_host))
                     gbarecomp::overlay_set_adoption_mode(
                         gbarecomp::OverlayAdoptionMode::Boundary);
-            else
+            } else {
                 std::fprintf(stderr, "[gbarecomp:diagnostics] replay capture needs "
                                      "present-in-place; not recording\n");
+            }
         }
     }
     if (args.window && present_in_place) {
@@ -4939,7 +4989,8 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
                 last_presented_frame = frame_now;
                 if (present_frame) {
                     ++frames_presented;
-                    if (args.frames >= 0 && frames_presented >= args.frames)
+                    if ((args.frames >= 0 && frames_presented >= args.frames) ||
+                        gbarecomp::capture::should_exit())
                         host_quit = true;
                     if (pacer) pacer->wait_for_next_frame(banked_frames);
                 }
@@ -5200,6 +5251,7 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
     // more frames past the restored frame counter instead of breaking on the
     // first step when the loaded index already exceeds the cap.
     const uint64_t headless_base_frame = ppu.frame_count();
+    if (capture_script_requested) input_replay_base = headless_base_frame;
     // Passive bounded headless runs need no per-frame host work. Keep their
     // guest call stack intact just like windowed play and unwind only after the
     // requested final VBlank. Emerald's IRQ-driven SoundMainRAM mixer is a
@@ -5386,7 +5438,8 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
                 last_presented_frame = frame_now;
                 if (present_frame) {
                     ++frames_presented;
-                    if (args.frames >= 0 && frames_presented >= args.frames) {
+                    if ((args.frames >= 0 && frames_presented >= args.frames) ||
+                        gbarecomp::capture::should_exit()) {
                         host_quit = true;
                     }
                     // Normal play presents/paces every frame. Fast-forward
@@ -5418,6 +5471,7 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
             break;
         }
     }
+    gbarecomp::capture::finish();
     const double gameplay_seconds = std::chrono::duration<double>(
         std::chrono::steady_clock::now() - gameplay_begin).count();
     const uint64_t gameplay_end_frame = ppu.frame_count();
@@ -5612,7 +5666,7 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
     gbarecomp::overlay_loader_shutdown();
     runtime_shutdown();
     if (diag_exit) return diag_exit;
-    return save_ok && gpu_dump_ok ? 0 : 1;
+    return save_ok && gpu_dump_ok && !gbarecomp::capture::failed() ? 0 : 1;
 }
 
 }  // namespace gbarecomp
