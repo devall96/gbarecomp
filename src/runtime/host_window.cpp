@@ -3072,6 +3072,12 @@ void HostWindow::present(const uint8_t* rgb888, unsigned sampled_w, unsigned sam
     const unsigned hqx_factor = hqx_scale();
     if (rgb888 && hqx_factor) {
         if (const auto* filtered=b->hq2x.apply(rgb888,sampled_w,sampled_h,hqx_factor)) {
+            static unsigned logged_factor = 0;
+            if (logged_factor != hqx_factor) {
+                logged_factor = hqx_factor;
+                std::fprintf(stderr, "host_window: upscaling HQ%ux %ux%u -> %ux%u\n", hqx_factor,
+                             sampled_w, sampled_h, sampled_w * hqx_factor, sampled_h * hqx_factor);
+            }
             rgb888=filtered; sampled_w*=hqx_factor; sampled_h*=hqx_factor;
         }
     }
@@ -3545,6 +3551,9 @@ int HostWindow::window_scale() const {
 void HostWindow::set_linear_filter(bool enabled) {
     if (!open_ || !impl_) return;
     auto* b = static_cast<Backend*>(impl_);
+    // Integer scaling samples nearest, so with it on the filter changed
+    // nothing on screen. Choosing the filter turns integer scaling off.
+    if (enabled && b->integer_scale) set_integer_scale(false);
     if (enabled && b->sharp_filter) {
         b->sharp_filter = false;
         destroy_sharp_texture(b);
@@ -3569,6 +3578,13 @@ bool HostWindow::linear_filter() const {
 void HostWindow::set_integer_scale(bool enabled) {
     if (!open_ || !impl_) return;
     auto* b = static_cast<Backend*>(impl_);
+    // Whole-pixel scaling and smoothing exclude each other: the menu shows
+    // what is really on screen.
+    if (enabled && b->sharp_filter) set_sharp_filter(false);
+    if (enabled && b->linear_filter) {
+        b->linear_filter = false;
+        save_launcher_keys(b->launcher_config_path, {{"linear_filter", "0"}});
+    }
     b->integer_scale = enabled;
 #if SDL_VERSION_ATLEAST(2, 0, 12)
     SDL_SetTextureScaleMode(b->texture, b->linear_filter && !enabled ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
@@ -3605,6 +3621,7 @@ void HostWindow::set_sharp_filter(bool enabled) {
     if (!open_ || !impl_) return;
     auto* b = static_cast<Backend*>(impl_);
     if (b->sharp_filter == enabled) return;
+    if (enabled && b->integer_scale) set_integer_scale(false);   // as for linear
     b->sharp_filter = enabled;
     if (enabled) b->linear_filter = false;  // sharp replaces plain linear
     destroy_sharp_texture(b);

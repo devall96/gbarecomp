@@ -6,6 +6,10 @@ namespace gbarecomp {
 // 0 keeps normal pixels; 2, 3 and 4 select the genuine upstream HQx scaler.
 unsigned hqx_scale() noexcept;
 bool set_hqx_scale(unsigned scale) noexcept;
+// The player's own choice (a front end's menu): set now, and what a mod reset
+// returns to. A mod that activates "gba.presentation.hq2x" still selects HQ2x.
+bool set_player_hqx_scale(unsigned scale) noexcept;
+unsigned player_hqx_scale() noexcept;
 
 // Retained for existing HQ2x plugins and callers.
 bool hq2x_enabled() noexcept;
