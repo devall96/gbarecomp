@@ -172,6 +172,9 @@ struct RunOptions {
     // Hide the launcher's "Skip launcher on boot" and ignore a saved skip: for
     // front ends (a multi-game picker) that open the launcher page on purpose.
     bool launcher_hide_skip_launcher = false;
+    // A launcher-page button beside PLAY that closes the page without playing
+    // (GameInfo.back_button_label), e.g. "BACK TO HYPERBOLIC". nullptr: none.
+    const char* launcher_back_button_label = nullptr;
     // Fast boot: games whose start-up logos cannot be skipped set how many
     // guest frames (counted from the cart entry) to run at turbo, muted and
     // mostly unpresented, after skipping the BIOS intro. Non-zero adds a
