@@ -320,9 +320,10 @@ private:
 // Installed by the open HostWindow; a no-op when no window/vibrator exists.
 void host_haptic_pulse(int duration_ms, float strength);
 
-// The open HostWindow's preferred size (HostWindow::set_window_size): the
-// window's size when windowed, the monitor mode in exclusive fullscreen. 0x0
-// forgets it (window scale, desktop mode). For front-end menus.
+// The open HostWindow's preferred windowed size (HostWindow::set_window_size),
+// applied now if windowed, else when it is windowed again. 0x0 forgets it (the
+// window scale decides). Fullscreen always uses the desktop's mode. For
+// front-end menus.
 void host_set_window_size(int width, int height);
 
 // Output rate the next HostWindow::open() opens the audio device at
