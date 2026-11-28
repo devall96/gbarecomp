@@ -566,8 +566,6 @@ struct Backend {
     Uint32       assist_rewind_repeat_at = 0;
     int          scale = 3;             // current integer window scale
     int          fullscreen = 0;        // 0 windowed, 1 borderless, 2 exclusive
-    int          preferred_w = 0;       // set_window_size: the windowed size
-    int          preferred_h = 0;       // (0: the window scale decides)
     int          volume = 100;          // 0..100 gain on pushed samples
     std::vector<int16_t> volume_buf;    // scratch for gain != 100
     // FPS readout (DisplayPerf hotkey): presents/sec in the title bar and on screen.
@@ -3498,31 +3496,6 @@ void HostWindow::adjust_scale(int delta) {
     SDL_SetWindowPosition(b->window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 }
 
-void HostWindow::set_window_size(int width, int height) {
-    if (!open_ || !impl_) return;
-#if defined(__ANDROID__)
-    (void)width; (void)height;
-    return;
-#else
-    auto* b = static_cast<Backend*>(impl_);
-    // 0x0 forgets the choice: the window scale decides the windowed size (from
-    // the next start) and exclusive fullscreen uses the desktop's mode.
-    if (width <= 0 || height <= 0) {
-        b->preferred_w = b->preferred_h = 0;
-    } else if (width < 240 || height < 160) {
-        return;
-    } else {
-        b->preferred_w = width;
-        b->preferred_h = height;
-    }
-    // Fullscreen (borderless or exclusive) covers the display at the desktop's
-    // own mode; the size applies when the window is windowed again.
-    if (b->fullscreen || b->preferred_w <= 0) return;
-    SDL_SetWindowSize(b->window, b->preferred_w, b->preferred_h);
-    SDL_SetWindowPosition(b->window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
-#endif
-}
-
 void HostWindow::set_volume(int pct) {
     if (!open_ || !impl_) return;
     auto* b = static_cast<Backend*>(impl_);
@@ -3991,10 +3964,6 @@ void HostWindow::haptic_pulse(int duration_ms, float strength) {
     if (b->haptic)
         SDL_HapticRumblePlay(b->haptic, std::clamp(strength, 0.0f, 1.0f),
                              static_cast<Uint32>(duration_ms));
-}
-
-void host_set_window_size(int width, int height) {
-    if (g_haptic_window) g_haptic_window->set_window_size(width, height);
 }
 
 void host_haptic_pulse(int duration_ms, float strength) {
@@ -4542,7 +4511,6 @@ void HostWindow::set_presentation_anchor_top(bool) {}
 bool HostWindow::wait_for_foreground() { return false; }
 void HostWindow::haptic_pulse(int, float) {}
 void host_haptic_pulse(int, float) {}
-void host_set_window_size(int, int) {}
 void host_set_audio_rate(int) {}
 void host_request_settings_menu() {}
 void HostWindow::set_fps_readout(bool /*on*/) {}
