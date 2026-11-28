@@ -393,6 +393,11 @@ struct RunOptions {
     const char* desktop_entry_comment = nullptr;
     const char* desktop_entry_icon_ico = nullptr;
     const char* desktop_entry_icon_png = nullptr;
+    // Wording for the launcher's CHEATS page warning (mod features in the
+    // "Cheats" group): say whether this game's cheats can stay in a save.
+    // Null keeps the launcher's game-neutral text.
+    const char* cheats_warning_title = nullptr;
+    const char* cheats_warning_text = nullptr;
     // A game's native mixer for a non-MP2K sound engine (see
     // gba::ExternalDirectSource). It drives the in-game Enhanced audio
     // toggle; null keeps the hardware mix (and MP2K's shadow when present).

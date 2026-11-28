@@ -972,6 +972,8 @@ inline int gbarecomp_launcher_preboot(std::vector<std::string>& args,
         gi.desktop_entry_icon_png = lde_png.empty() ? nullptr : lde_png.c_str();
         gi.desktop_entry_workdir = lde_workdir.empty() ? nullptr : lde_workdir.c_str();
     }
+    gi.cheats_warning_title = opts.cheats_warning_title;
+    gi.cheats_warning_text = opts.cheats_warning_text;
     gi.name = opts.builtin_game_name ? opts.builtin_game_name : "GBA cartridge";
     gi.region = opts.launcher_region;
     // SHA-1 is gbarecomp's real ROM identity gate — hand the launcher the
