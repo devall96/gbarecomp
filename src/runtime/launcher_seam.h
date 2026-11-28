@@ -374,6 +374,7 @@ inline void seam_assist_metadata(const gbarecomp::RunOptions& opts,
     };
     gi.has_assist_tools = opts.expose_assist_tools ? 1 : 0;
     gi.hide_skip_launcher = opts.launcher_hide_skip_launcher ? 1 : 0;
+    gi.back_button_label = opts.launcher_back_button_label;
     gi.assist_tools_note =
         "Rewind returns to a recent point kept in memory. Fast-forward runs "
         "without the normal frame limiter. Keyboard and controller controls "
