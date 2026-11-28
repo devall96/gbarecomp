@@ -369,6 +369,11 @@ int runtime_ui_set(void* opaque, const RecompRuntimeUiItem* item, int value) {
     else if (std::strcmp(item->key, RECOMP_RUNTIME_UI_KEY_VIEW_MODE) == 0) {
         c->view_mode = value;
         c->view_mode_dirty = true;
+        // The launcher page's adaptive view setting: the next start (and the
+        // other games sharing this config) follow the choice made here.
+        if (c->opts && c->opts->launcher_expose_adaptive_view)
+            c->window->save_launcher_setting(
+                "adaptive_view", value == RECOMP_RUNTIME_UI_VIEW_ADAPTIVE ? 1 : 0);
     } else if (std::strcmp(item->key, RECOMP_RUNTIME_UI_KEY_RESOLUTION_SCALE) == 0 && c->internal_resolution)
         *c->internal_resolution = std::clamp(value, 1, int(gba::GbaHighResolutionFrame::kMaxScale));
     else if (std::strcmp(item->key, RECOMP_RUNTIME_UI_KEY_LINEAR_FILTER) == 0) {
@@ -3780,6 +3785,8 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
         // need not define the newer standard-quit flag or key constants.
 #endif
         runtime_ui_config.view_modes = RECOMP_RUNTIME_UI_VIEW_MODE_NATIVE;
+        runtime_ui_config.native_view_label = opts.ui_native_view_label;
+        runtime_ui_config.adaptive_view_label = opts.ui_adaptive_view_label;
         if (opts.launcher_expose_widescreen && opts.max_view_width > 240)
             runtime_ui_config.view_modes |=
                 RECOMP_RUNTIME_UI_VIEW_MODE_FIXED_16_9;

@@ -1668,9 +1668,13 @@ struct FeatureRef {
 
 std::vector<FeatureRef> selected_features(Runtime& runtime) {
     std::vector<FeatureRef> result;
-    for (const Package* package : selected_packages(runtime))
+    for (const Package* package : selected_packages(runtime)) {
+        // A package for another game does nothing in this one (the commit
+        // skips it too), so its features are not offered here.
+        if (!runtime.game_id.empty() && !target_matches(*package, runtime)) continue;
         for (const Feature& feature : package->features)
             result.push_back({package, &feature});
+    }
     return result;
 }
 

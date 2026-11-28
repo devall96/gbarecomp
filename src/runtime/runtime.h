@@ -368,6 +368,10 @@ struct RunOptions {
     // sufficient: every title must explicitly opt into the launcher surface
     // after its live-resize presentation has been validated.
     bool launcher_expose_adaptive_view = false;
+    // The in-game Display > View mode choices' names (nullptr: "Native",
+    // "Adaptive"), e.g. "Off" / "Widescreen".
+    const char* ui_native_view_label = nullptr;
+    const char* ui_adaptive_view_label = nullptr;
     // Show recomp-ui's controller-motion sensitivity surface. The runtime
     // remains responsible for discovering a sensor and mapping its angular
     // rate onto the cartridge peripheral.
