@@ -42,12 +42,19 @@ struct Library {
     ~Library() { if (handle) SDL_UnloadObject(handle); }
 };
 }
+namespace { std::atomic<unsigned> player_scale{0}; }
 unsigned hqx_scale() noexcept { return selected_scale.load(std::memory_order_relaxed); }
 bool set_hqx_scale(unsigned scale) noexcept {
     if (scale != 0 && scale != 2 && scale != 3 && scale != 4) return false;
     selected_scale.store(scale, std::memory_order_relaxed);
     return true;
 }
+bool set_player_hqx_scale(unsigned scale) noexcept {
+    if (!set_hqx_scale(scale)) return false;
+    player_scale.store(scale, std::memory_order_relaxed);
+    return true;
+}
+unsigned player_hqx_scale() noexcept { return player_scale.load(std::memory_order_relaxed); }
 bool hq2x_enabled() noexcept { return hqx_scale() == 2; }
 void set_hq2x_enabled(bool value) noexcept { (void)set_hqx_scale(value ? 2 : 0); }
 
@@ -94,7 +101,7 @@ const std::uint8_t* Hq2xFilter::apply(const std::uint8_t* rgb, unsigned width, u
 #if defined(GBARECOMP_HQ2X_MOD_PLUGIN)
 #include "mod_runtime.h"
 namespace {
-void reset_hq2x() { gbarecomp::set_hq2x_enabled(false); }
+void reset_hq2x() { (void)gbarecomp::set_hqx_scale(gbarecomp::player_hqx_scale()); }
 void activate_hq2x() { gbarecomp::set_hq2x_enabled(true); }
 }
 // Keep registration in the same archive object the presentation code uses.

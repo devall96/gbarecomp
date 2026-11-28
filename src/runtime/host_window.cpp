@@ -567,6 +567,8 @@ struct Backend {
     int          fullscreen = 0;        // 0 windowed, 1 borderless, 2 exclusive
     int          preferred_w = 0;       // set_window_size: windowed size, and the
     int          preferred_h = 0;       // display mode in exclusive (0: desktop mode)
+    Uint32       refocus_until = 0;     // after our own display change: reclaim focus
+    Uint32       refocus_next_try = 0;
     int          volume = 100;          // 0..100 gain on pushed samples
     std::vector<int16_t> volume_buf;    // scratch for gain != 100
     // FPS readout (DisplayPerf hotkey): presents/sec in the title bar and on screen.
@@ -3106,6 +3108,12 @@ void HostWindow::present(const uint8_t* rgb888, unsigned sampled_w, unsigned sam
     const unsigned hqx_factor = hqx_scale();
     if (rgb888 && hqx_factor) {
         if (const auto* filtered=b->hq2x.apply(rgb888,sampled_w,sampled_h,hqx_factor)) {
+            static unsigned logged_factor = 0;
+            if (logged_factor != hqx_factor) {
+                logged_factor = hqx_factor;
+                std::fprintf(stderr, "host_window: upscaling HQ%ux %ux%u -> %ux%u\n", hqx_factor,
+                             sampled_w, sampled_h, sampled_w * hqx_factor, sampled_h * hqx_factor);
+            }
             rgb888=filtered; sampled_w*=hqx_factor; sampled_h*=hqx_factor;
         }
     }
@@ -3508,6 +3516,23 @@ void apply_exclusive_mode(Backend* b) {
     SDL_SetWindowDisplayMode(b->window, &mode);
 }
 
+// A fullscreen or display-mode change of our own can leave the window
+// without focus on Windows, and SDL then ignores controllers until the player
+// clicks it. For a short while afterwards pump() raises it again instead of
+// reporting focus lost (which pauses the game).
+void begin_refocus(Backend* b) {
+    b->refocus_until = (SDL_GetTicks() + 2000) | 1u;
+    b->refocus_next_try = 0;
+}
+
+void reclaim_focus(Backend* b) {
+    // Windows refuses most programmatic foreground changes; the player just
+    // asked for this one in our window.
+    SDL_SetHint(SDL_HINT_FORCE_RAISEWINDOW, "1");
+    SDL_RaiseWindow(b->window);
+    SDL_SetHint(SDL_HINT_FORCE_RAISEWINDOW, "0");
+}
+
 void HostWindow::set_fullscreen(int mode) {
     if (!open_ || !impl_) return;
     auto* b = static_cast<Backend*>(impl_);
@@ -3527,6 +3552,7 @@ void HostWindow::set_fullscreen(int mode) {
     if (mode == 2) apply_exclusive_mode(b);
     if (SDL_SetWindowFullscreen(b->window, flag) == 0) {
         b->fullscreen = mode;
+        begin_refocus(b);
         // Record which panel/mode the cadence data now runs on.
         log_display_mode(b->window,
                          mode == 2 ? "fullscreen-exclusive"
@@ -3576,6 +3602,7 @@ void HostWindow::set_window_size(int width, int height) {
     }
     if (b->fullscreen == 2) {
         apply_exclusive_mode(b);
+        begin_refocus(b);
         log_display_mode(b->window, "fullscreen-exclusive");
         return;
     }
@@ -3613,6 +3640,9 @@ int HostWindow::window_scale() const {
 void HostWindow::set_linear_filter(bool enabled) {
     if (!open_ || !impl_) return;
     auto* b = static_cast<Backend*>(impl_);
+    // Integer scaling samples nearest, so with it on the filter changed
+    // nothing on screen. Choosing the filter turns integer scaling off.
+    if (enabled && b->integer_scale) set_integer_scale(false);
     if (enabled && b->sharp_filter) {
         b->sharp_filter = false;
         destroy_sharp_texture(b);
@@ -3637,6 +3667,13 @@ bool HostWindow::linear_filter() const {
 void HostWindow::set_integer_scale(bool enabled) {
     if (!open_ || !impl_) return;
     auto* b = static_cast<Backend*>(impl_);
+    // Whole-pixel scaling and smoothing exclude each other: the menu shows
+    // what is really on screen.
+    if (enabled && b->sharp_filter) set_sharp_filter(false);
+    if (enabled && b->linear_filter) {
+        b->linear_filter = false;
+        save_launcher_keys(b->launcher_config_path, {{"linear_filter", "0"}});
+    }
     b->integer_scale = enabled;
 #if SDL_VERSION_ATLEAST(2, 0, 12)
     SDL_SetTextureScaleMode(b->texture, b->linear_filter && !enabled ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
@@ -3673,6 +3710,7 @@ void HostWindow::set_sharp_filter(bool enabled) {
     if (!open_ || !impl_) return;
     auto* b = static_cast<Backend*>(impl_);
     if (b->sharp_filter == enabled) return;
+    if (enabled && b->integer_scale) set_integer_scale(false);   // as for linear
     b->sharp_filter = enabled;
     if (enabled) b->linear_filter = false;  // sharp replaces plain linear
     destroy_sharp_texture(b);
@@ -4166,7 +4204,8 @@ HostWindow::Events HostWindow::pump() {
             ev.quit = true;
         } else if (e.type == SDL_WINDOWEVENT &&
                    e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
-            ev.focus_lost = true;
+            // Right after our own display change: reclaimed below instead.
+            if (b->refocus_until == 0) ev.focus_lost = true;
         } else if (e.type == SDL_WINDOWEVENT &&
                    e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
             ev.focus_gained = true;
@@ -4340,6 +4379,19 @@ HostWindow::Events HostWindow::pump() {
                     }
                 }
             }
+        }
+    }
+
+    if (b->refocus_until) {
+        const Uint32 now = SDL_GetTicks();
+        const bool focused = (SDL_GetWindowFlags(b->window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+        if (SDL_TICKS_PASSED(now, b->refocus_until)) {
+            b->refocus_until = 0;
+            if (!focused) ev.focus_lost = true;   // couldn't get it back: pause as usual
+        } else if (!focused && SDL_TICKS_PASSED(now, b->refocus_next_try)) {
+            reclaim_focus(b);
+            b->refocus_next_try = now + 150;
+            std::fprintf(stderr, "host_window: focus lost after a display change, raising the window\n");
         }
     }
 
