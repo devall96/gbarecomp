@@ -566,6 +566,8 @@ struct Backend {
     Uint32       assist_rewind_repeat_at = 0;
     int          scale = 3;             // current integer window scale
     int          fullscreen = 0;        // 0 windowed, 1 borderless, 2 exclusive
+    int          preferred_w = 0;       // set_window_size: the windowed size
+    int          preferred_h = 0;       // (0: the window scale decides)
     int          volume = 100;          // 0..100 gain on pushed samples
     std::vector<int16_t> volume_buf;    // scratch for gain != 100
     // FPS readout (DisplayPerf hotkey): presents/sec in the title bar and on screen.
@@ -3427,6 +3429,20 @@ int HostWindow::fast_forward_multiplier() const {
         ->assist_fast_forward_multiplier;
 }
 
+// The monitor mode for exclusive fullscreen: always the desktop's own mode.
+// Without one SDL took the window's size as the mode and switched a 2560x1440
+// panel to the game window's 720x480. Following a chosen window size instead
+// was tried and dropped: a 240x160 game gains nothing from a lower monitor
+// mode, sizes the panel lacks mapped to stretched 4:3 modes, every step
+// through a size list blanked the screen and took focus, and rapid switches
+// left the presentation layout a mode behind.
+void apply_exclusive_mode(Backend* b) {
+    const int display = SDL_GetWindowDisplayIndex(b->window);
+    SDL_DisplayMode desktop{};
+    if (display < 0 || SDL_GetDesktopDisplayMode(display, &desktop) != 0) return;
+    SDL_SetWindowDisplayMode(b->window, &desktop);
+}
+
 void HostWindow::set_fullscreen(int mode) {
     if (!open_ || !impl_) return;
     auto* b = static_cast<Backend*>(impl_);
@@ -3443,6 +3459,7 @@ void HostWindow::set_fullscreen(int mode) {
     Uint32 flag = mode == 2 ? SDL_WINDOW_FULLSCREEN
                 : mode == 1 ? SDL_WINDOW_FULLSCREEN_DESKTOP
                             : 0;
+    if (mode == 2) apply_exclusive_mode(b);
     if (SDL_SetWindowFullscreen(b->window, flag) == 0) {
         b->fullscreen = mode;
         // Record which panel/mode the cadence data now runs on.
@@ -3473,6 +3490,31 @@ void HostWindow::adjust_scale(int delta) {
     b->scale = s;
     SDL_SetWindowSize(b->window, b->base_w * s, b->base_h * s);
     SDL_SetWindowPosition(b->window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+}
+
+void HostWindow::set_window_size(int width, int height) {
+    if (!open_ || !impl_) return;
+#if defined(__ANDROID__)
+    (void)width; (void)height;
+    return;
+#else
+    auto* b = static_cast<Backend*>(impl_);
+    // 0x0 forgets the choice: the window scale decides the windowed size (from
+    // the next start) and exclusive fullscreen uses the desktop's mode.
+    if (width <= 0 || height <= 0) {
+        b->preferred_w = b->preferred_h = 0;
+    } else if (width < 240 || height < 160) {
+        return;
+    } else {
+        b->preferred_w = width;
+        b->preferred_h = height;
+    }
+    // Fullscreen (borderless or exclusive) covers the display at the desktop's
+    // own mode; the size applies when the window is windowed again.
+    if (b->fullscreen || b->preferred_w <= 0) return;
+    SDL_SetWindowSize(b->window, b->preferred_w, b->preferred_h);
+    SDL_SetWindowPosition(b->window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+#endif
 }
 
 void HostWindow::set_volume(int pct) {
@@ -3932,6 +3974,10 @@ void HostWindow::haptic_pulse(int duration_ms, float strength) {
     if (b->haptic)
         SDL_HapticRumblePlay(b->haptic, std::clamp(strength, 0.0f, 1.0f),
                              static_cast<Uint32>(duration_ms));
+}
+
+void host_set_window_size(int width, int height) {
+    if (g_haptic_window) g_haptic_window->set_window_size(width, height);
 }
 
 void host_haptic_pulse(int duration_ms, float strength) {
@@ -4479,6 +4525,7 @@ void HostWindow::set_presentation_anchor_top(bool) {}
 bool HostWindow::wait_for_foreground() { return false; }
 void HostWindow::haptic_pulse(int, float) {}
 void host_haptic_pulse(int, float) {}
+void host_set_window_size(int, int) {}
 void host_set_audio_rate(int) {}
 void host_request_settings_menu() {}
 void HostWindow::set_fps_readout(bool /*on*/) {}
