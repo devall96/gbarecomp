@@ -565,8 +565,8 @@ struct Backend {
     Uint32       assist_rewind_repeat_at = 0;
     int          scale = 3;             // current integer window scale
     int          fullscreen = 0;        // 0 windowed, 1 borderless, 2 exclusive
-    int          preferred_w = 0;       // set_window_size: windowed size, and the
-    int          preferred_h = 0;       // display mode in exclusive (0: desktop mode)
+    int          preferred_w = 0;       // set_window_size: the windowed size
+    int          preferred_h = 0;       // (0: the window scale decides)
     Uint32       refocus_until = 0;     // after our own display change: reclaim focus
     Uint32       refocus_next_try = 0;
     int          volume = 100;          // 0..100 gain on pushed samples
@@ -3496,24 +3496,18 @@ int HostWindow::fast_forward_multiplier() const {
         ->assist_fast_forward_multiplier;
 }
 
-// The monitor mode for exclusive fullscreen: the closest real mode to the
-// preferred size (set_window_size) at the desktop's refresh rate, or the
-// desktop's own mode. Without one SDL took the window's size as the mode and
-// switched a 2560x1440 panel to the game window's 720x480. On a window that is
-// already exclusive, SDL applies the new mode at once.
+// The monitor mode for exclusive fullscreen: always the desktop's own mode.
+// Without one SDL took the window's size as the mode and switched a 2560x1440
+// panel to the game window's 720x480. Following a chosen window size instead
+// was tried and dropped: a 240x160 game gains nothing from a lower monitor
+// mode, sizes the panel lacks mapped to stretched 4:3 modes, every step
+// through a size list blanked the screen and took focus, and rapid switches
+// left the presentation layout a mode behind.
 void apply_exclusive_mode(Backend* b) {
     const int display = SDL_GetWindowDisplayIndex(b->window);
     SDL_DisplayMode desktop{};
     if (display < 0 || SDL_GetDesktopDisplayMode(display, &desktop) != 0) return;
-    SDL_DisplayMode mode = desktop;
-    if (b->preferred_w > 0 && b->preferred_h > 0) {
-        SDL_DisplayMode want = desktop;
-        want.w = b->preferred_w;
-        want.h = b->preferred_h;
-        SDL_DisplayMode closest{};
-        if (SDL_GetClosestDisplayMode(display, &want, &closest)) mode = closest;
-    }
-    SDL_SetWindowDisplayMode(b->window, &mode);
+    SDL_SetWindowDisplayMode(b->window, &desktop);
 }
 
 // A fullscreen or display-mode change of our own can leave the window
@@ -3600,13 +3594,9 @@ void HostWindow::set_window_size(int width, int height) {
         b->preferred_w = width;
         b->preferred_h = height;
     }
-    if (b->fullscreen == 2) {
-        apply_exclusive_mode(b);
-        begin_refocus(b);
-        log_display_mode(b->window, "fullscreen-exclusive");
-        return;
-    }
-    if (b->fullscreen || b->preferred_w <= 0) return;   // borderless: the desktop's size
+    // Fullscreen (borderless or exclusive) covers the display at the desktop's
+    // own mode; the size applies when the window is windowed again.
+    if (b->fullscreen || b->preferred_w <= 0) return;
     SDL_SetWindowSize(b->window, b->preferred_w, b->preferred_h);
     SDL_SetWindowPosition(b->window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 #endif
