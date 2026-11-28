@@ -2186,6 +2186,8 @@ HostWindow::~HostWindow() {
 
 bool HostWindow::is_available() { return true; }
 
+void begin_refocus(Backend* b);   // below, with set_fullscreen
+
 bool HostWindow::open(int scale, int base_w, int base_h, const char* title,
                       const char* screen, bool linear_filter, bool sharp_filter,
                       bool resize_driven_view,
@@ -2497,6 +2499,10 @@ bool HostWindow::open(int scale, int base_w, int base_h, const char* title,
     open_first_game_controller(b);
     open_device_gyro(b);
     start_pad_thread(b);
+    // A game started by another process (a front end's game picker) can open
+    // without keyboard focus, and SDL ignores controllers until the player
+    // clicks the window. Take it, as after a display change.
+    begin_refocus(b);
 
     // The host device receives stereo S16. Both playback modes convert from
     // the block's SOUNDBIAS rate; the initial device rate is only a preference.
@@ -4374,14 +4380,15 @@ HostWindow::Events HostWindow::pump() {
 
     if (b->refocus_until) {
         const Uint32 now = SDL_GetTicks();
-        const bool focused = (SDL_GetWindowFlags(b->window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+        // SDL ignores controllers exactly when no window has keyboard focus.
+        const bool focused = SDL_GetKeyboardFocus() == b->window;
         if (SDL_TICKS_PASSED(now, b->refocus_until)) {
             b->refocus_until = 0;
             if (!focused) ev.focus_lost = true;   // couldn't get it back: pause as usual
         } else if (!focused && SDL_TICKS_PASSED(now, b->refocus_next_try)) {
             reclaim_focus(b);
             b->refocus_next_try = now + 150;
-            std::fprintf(stderr, "host_window: focus lost after a display change, raising the window\n");
+            std::fprintf(stderr, "host_window: no keyboard focus, raising the window\n");
         }
     }
 
