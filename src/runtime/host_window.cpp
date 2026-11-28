@@ -23,6 +23,9 @@
 #include <fstream>
 #include <filesystem>
 #include <memory>
+#include <chrono>
+#include <mutex>
+#include <thread>
 #include <string>
 #include <vector>
 
@@ -378,6 +381,22 @@ struct Backend {
     bool          sharp_target_failed = false;
     SDL_AudioDeviceID audio_dev = 0;
     SDL_GameController* controller = nullptr;
+    // Controller thread (start_pad_thread): SDL controller updates and device
+    // re-scans run there; the game thread uses SDL's controller API only while
+    // it holds pad_gate. Recursive: a pump that holds it may reach code that
+    // takes it again.
+    std::recursive_timed_mutex pad_gate;
+    std::thread pad_thread;
+    std::atomic<bool> pad_stop{false};
+    bool pad_threaded = false;
+    bool pad_last_failed = false;       // the last pump found a re-scan running
+    uint16_t pad_keys_down = 0;         // controller's KEYINPUT bits, last read
+    bool pad_fast_down = false;         // fast-forward / rewind from the pad, last read
+    bool pad_rewind_down = false;
+    float pad_gyro_z = 0.0f;            // controller gyro, last read
+    std::atomic<uint32_t> pad_update_max_us{0};
+    std::atomic<uint32_t> pad_slow_updates{0};
+    uint32_t pad_skipped_pumps = 0;
     SDL_JoystickID      controller_id = -1;
     bool                controller_gyro = false;
     SDL_Sensor*         device_gyro = nullptr;
@@ -675,6 +694,102 @@ bool ensure_sharp_texture(Backend* b, int factor) {
     SDL_SetTextureScaleMode(b->sharp_texture, SDL_ScaleModeLinear);
 #endif
     return true;
+}
+
+// ---- Controller thread -----------------------------------------------------
+// After any device plug or unplug, SDL 2 re-scans every game device (HIDAPI,
+// DirectInput, XInput) inside SDL_JoystickUpdate, holding its joystick lock.
+// SDL_PumpEvents calls that, and the runtime pumps events from the game thread
+// (once a frame and mid-frame), so each re-scan froze the game for 130-200 ms,
+// several times per plug. With the thread, SDL_PumpEvents no longer updates
+// joysticks (SDL_HINT_AUTO_UPDATE_JOYSTICKS=0): pad_thread calls
+// SDL_JoystickUpdate every 2 ms while holding pad_gate, and the game thread
+// calls SDL's controller API only while it holds pad_gate. If a re-scan holds
+// the gate, the game thread keeps the controller state it last read and leaves
+// controller events queued until the next pump. Desktop only.
+// GBARECOMP_PAD_THREAD=0 restores pumping on the game thread.
+bool pad_thread_wanted() {
+#if defined(__ANDROID__) || defined(__EMSCRIPTEN__) || defined(GBARECOMP_WEB_HOST)
+    return false;
+#else
+    const char* e = std::getenv("GBARECOMP_PAD_THREAD");
+    return !(e && e[0] == '0');
+#endif
+}
+
+void start_pad_thread(Backend* b) {
+    if (!b || b->pad_threaded || !pad_thread_wanted() ||
+        !SDL_WasInit(SDL_INIT_JOYSTICK))
+        return;
+    SDL_SetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS, "0");
+    b->pad_stop = false;
+    b->pad_threaded = true;
+    b->pad_thread = std::thread([b] {
+        const Uint64 freq = SDL_GetPerformanceFrequency();
+        while (!b->pad_stop.load(std::memory_order_relaxed)) {
+            {
+                std::lock_guard<std::recursive_timed_mutex> lk(b->pad_gate);
+                const Uint64 t0 = SDL_GetPerformanceCounter();
+                SDL_JoystickUpdate();
+                const auto us = static_cast<uint32_t>(
+                    (SDL_GetPerformanceCounter() - t0) * 1000000ull / freq);
+                if (us > b->pad_update_max_us.load(std::memory_order_relaxed))
+                    b->pad_update_max_us.store(us, std::memory_order_relaxed);
+                if (us > 20000) b->pad_slow_updates.fetch_add(1, std::memory_order_relaxed);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    });
+    std::fprintf(stderr, "host_window: controller thread on\n");
+}
+
+void stop_pad_thread(Backend* b) {
+    if (!b || !b->pad_threaded) return;
+    b->pad_stop = true;
+    if (b->pad_thread.joinable()) b->pad_thread.join();
+    b->pad_threaded = false;
+    SDL_SetHint(SDL_HINT_AUTO_UPDATE_JOYSTICKS, "1");
+    std::fprintf(stderr,
+                 "host_window: controller thread: slowest update %.1f ms, "
+                 "%u over 20 ms, %u pumps without the controller\n",
+                 b->pad_update_max_us.load() / 1000.0,
+                 b->pad_slow_updates.load(), b->pad_skipped_pumps);
+}
+
+// The game thread's way into SDL's controller API. A normal update holds the
+// gate for well under wait_us; a re-scan holds it far longer, and then ok() is
+// false and the caller goes without the controller this time. wait_us < 0
+// waits as long as it takes (rare, user-driven paths only).
+class PadAccess {
+public:
+    PadAccess(Backend* b, int wait_us) : b_(b) {
+        if (!b_->pad_threaded) { ok_ = true; return; }
+        if (wait_us < 0) {
+            b_->pad_gate.lock();
+            held_ = ok_ = true;
+        } else {
+            held_ = ok_ = b_->pad_gate.try_lock_for(std::chrono::microseconds(wait_us));
+        }
+    }
+    ~PadAccess() { if (held_) b_->pad_gate.unlock(); }
+    PadAccess(const PadAccess&) = delete;
+    PadAccess& operator=(const PadAccess&) = delete;
+    bool ok() const { return ok_; }
+private:
+    Backend* b_;
+    bool held_ = false;
+    bool ok_ = false;
+};
+
+// Without the controller gate, leave joystick and controller events
+// (SDL_JOYAXISMOTION .. before SDL_FINGERDOWN) queued for the next pump:
+// handling them calls into SDL's controller API.
+bool next_host_event(SDL_Event* e, bool pad_ok, bool* pumped) {
+    if (pad_ok) return SDL_PollEvent(e) != 0;
+    if (!*pumped) { SDL_PumpEvents(); *pumped = true; }
+    if (SDL_PeepEvents(e, 1, SDL_GETEVENT, SDL_FIRSTEVENT, SDL_JOYAXISMOTION - 1) > 0)
+        return true;
+    return SDL_PeepEvents(e, 1, SDL_GETEVENT, SDL_FINGERDOWN, SDL_LASTEVENT) > 0;
 }
 
 void close_game_controller(Backend* b) {
@@ -1569,6 +1684,10 @@ bool runtime_imgui_init(Backend* b) {
         b->runtime_imgui_context = nullptr;
         return false;
     }
+    // The engine drives the menu from controllers itself. Left on "auto",
+    // the backend re-opens every controller after each plug or unplug from
+    // NewFrame, on the game thread, outside the controller gate.
+    ImGui_ImplSDL2_SetGamepadMode(ImGui_ImplSDL2_GamepadMode_Manual, nullptr, 0);
     if (!ImGui_ImplSDLRenderer2_Init(b->renderer)) {
         std::fprintf(stderr,
                      "host_window: ImGui SDL_Renderer2 initialization failed\n");
@@ -2100,6 +2219,12 @@ bool HostWindow::open(int scale, int base_w, int base_h, const char* title,
         // request them before initializing the controller subsystem.
         SDL_SetHintWithPriority("SDL_JOYSTICK_HIDAPI_PS5_RUMBLE", "1",
                                 SDL_HINT_DEFAULT);
+        // Device notifications on SDL's own thread, not this one. SDL's
+        // raw-input driver listens on that notification window and takes the
+        // joystick lock for every device change and pad report; on the game
+        // thread it waited out each re-scan on the controller thread
+        // (start_pad_thread). Only effective before the subsystem starts.
+        if (pad_thread_wanted()) SDL_SetHint(SDL_HINT_JOYSTICK_THREAD, "1");
         if (SDL_InitSubSystem(controller_flags) != 0) {
             std::fprintf(stderr,
                          "host_window: SDL controller/sensor init failed: %s\n",
@@ -2367,6 +2492,7 @@ bool HostWindow::open(int scale, int base_w, int base_h, const char* title,
 
     open_first_game_controller(b);
     open_device_gyro(b);
+    start_pad_thread(b);
 
     // The host device receives stereo S16. Both playback modes convert from
     // the block's SOUNDBIAS rate; the initial device rate is only a preference.
@@ -2773,6 +2899,7 @@ void HostWindow::close() {
     log_session_health(b, "exit");
     if (b->bridge_ready) rab_free(&b->bridge);
     if (b->audio_mtx) SDL_DestroyMutex(b->audio_mtx);
+    stop_pad_thread(b);
     close_game_controller(b);
     if (b->device_gyro) SDL_SensorClose(b->device_gyro);
 #if defined(__ANDROID__)
@@ -3272,6 +3399,7 @@ void HostWindow::load_input_config(const char* dir,
                                    const char* keybinds_filename) {
     if (!open_ || !impl_ || !dir) return;
     auto* b = static_cast<Backend*>(impl_);
+    PadAccess pad(b, -1);
     b->assist_tools = assist_tools_default;
     b->assist_fast_forward_multiplier = std::clamp(
         fast_forward_multiplier_default, 2, 10);
@@ -3852,6 +3980,8 @@ void HostWindow::haptic_pulse(int duration_ms, float strength) {
 #if SDL_VERSION_ATLEAST(2, 0, 9)
     // The player's game controller first: SDL's generic haptic device 0 is
     // often not the pad in their hands (or not a pad at all).
+    PadAccess pad(b, 0);
+    if (!pad.ok()) return;
     if (b->controller) {
         const float s = std::clamp(strength, 0.0f, 1.0f);
         const auto low = static_cast<Uint16>(s * 65535.0f);
@@ -3918,8 +4048,15 @@ HostWindow::Events HostWindow::pump() {
     if (!open_) { ev.quit = true; return ev; }
     auto* b = static_cast<Backend*>(impl_);
 
+    // Controller gate: see start_pad_thread. After a failed try, don't wait
+    // again until the re-scan is over.
+    PadAccess pad(b, b->pad_last_failed ? 0 : 500);
+    b->pad_last_failed = !pad.ok();
+    if (!pad.ok()) ++b->pad_skipped_pumps;
+    bool events_pumped = false;
+
     SDL_Event e;
-    while (SDL_PollEvent(&e)) {
+    while (next_host_event(&e, pad.ok(), &events_pumped)) {
 #if SDL_VERSION_ATLEAST(2,0,4)
         if (e.type == SDL_RENDER_DEVICE_RESET || e.type == SDL_RENDER_TARGETS_RESET) {
             if (b->hd_gpu) b->hd_gpu->reset(e.type == SDL_RENDER_DEVICE_RESET);
@@ -4199,7 +4336,10 @@ HostWindow::Events HostWindow::pump() {
     // SDL's standard controller vocabulary maps naturally to the ten GBA
     // inputs. Keyboard and controller are additive so either can be used at
     // any time, including while testing motion.
-    if (b->controller && SDL_GameControllerGetAttached(b->controller)) {
+    // Without the controller gate the last read stands.
+    uint16_t pad_down = b->pad_keys_down;
+    if (pad.ok()) pad_down = 0;
+    if (pad.ok() && b->controller && SDL_GameControllerGetAttached(b->controller)) {
 #if defined(GBARECOMP_GBA_PAD_BINDS)
         /* Older UI pins supply ten sources; newer pins append ten alternate
          * sources. Rebuild KEYINPUT from all held sources on every poll. */
@@ -4210,7 +4350,7 @@ HostWindow::Events HostWindow::pump() {
                 const int value=SDL_GameControllerGetAxis(b->controller,(SDL_GameControllerAxis)b->pad_axes[i]);
                 pressed|=b->pad_axis_dirs[i]>0?value>=b->pad_deadzone:value<=-b->pad_deadzone;
             }
-            if(pressed)keys&=static_cast<uint16_t>(~(1u<<kRuiGbaKeyBits[i%10]));
+            if(pressed)pad_down|=static_cast<uint16_t>(1u<<kRuiGbaKeyBits[i%10]);
         }
 #else
         const struct {
@@ -4230,10 +4370,12 @@ HostWindow::Events HostWindow::pump() {
         };
         for (const auto& binding : pad_map) {
             if (assist_pad_down(b->controller, 1 + binding.button))
-                keys &= static_cast<uint16_t>(~(1u << binding.bit));
+                pad_down |= static_cast<uint16_t>(1u << binding.bit);
         }
 #endif
     }
+    if (pad.ok()) b->pad_keys_down = pad_down;
+    keys &= static_cast<uint16_t>(~pad_down);
     if (b->touch_controls) {
         const uint16_t touch_buttons = active_touch_buttons(b);
         keys &= static_cast<uint16_t>(~touch_buttons);
@@ -4245,9 +4387,9 @@ HostWindow::Events HostWindow::pump() {
     // The Select+Start chord was for the menu: keep both from the game until
     // they are released, so closing the menu doesn't hand it a held Start.
     if (b->runtime_ui_chord_held) {
-        const bool held = b->controller &&
+        const bool held = !pad.ok() || (b->controller &&
             (SDL_GameControllerGetButton(b->controller, SDL_CONTROLLER_BUTTON_START) ||
-             SDL_GameControllerGetButton(b->controller, SDL_CONTROLLER_BUTTON_BACK));
+             SDL_GameControllerGetButton(b->controller, SDL_CONTROLLER_BUTTON_BACK)));
         if (held) ev.keyinput |= (1u << 2) | (1u << 3);
         else b->runtime_ui_chord_held = false;
     }
@@ -4285,7 +4427,9 @@ HostWindow::Events HostWindow::pump() {
             }
         }
     }
-    if (b->controller && b->controller_gyro) {
+    if (b->controller && b->controller_gyro && !pad.ok()) {
+        ev.gyro_rate_z = b->pad_gyro_z;
+    } else if (b->controller && b->controller_gyro) {
         float rate[3] = {};
         if (SDL_GameControllerGetSensorData(
                 b->controller, SDL_SENSOR_GYRO, rate, 3) == 0) {
@@ -4294,6 +4438,7 @@ HostWindow::Events HostWindow::pump() {
             constexpr float kDriftDeadzone = 0.035f;
             ev.gyro_rate_z =
                 std::abs(rate[2]) >= kDriftDeadzone ? rate[2] : 0.0f;
+            b->pad_gyro_z = ev.gyro_rate_z;
         }
     }
 #endif
@@ -4314,15 +4459,19 @@ HostWindow::Events HostWindow::pump() {
     // Always report the configured physical controls. The runtime owns the
     // Assist gate, which lets its in-game menu enable or disable these actions
     // immediately without HostWindow carrying a stale copy of that live state.
+    if (pad.ok()) {
+        b->pad_fast_down = assist_pad_down(b->controller, b->assist_pad[1]);
+        b->pad_rewind_down = assist_pad_down(b->controller, b->assist_pad[0]);
+    }
     const SDL_Scancode fast_sc = b->assist_key[1];
     if ((fast_sc > SDL_SCANCODE_UNKNOWN && fast_sc < SDL_NUM_SCANCODES &&
-         ks[fast_sc]) || assist_pad_down(b->controller, b->assist_pad[1]))
+         ks[fast_sc]) || b->pad_fast_down)
         ev.fast_forward = true;
 
     const SDL_Scancode rewind_sc = b->assist_key[0];
     const bool rewind_down =
         (rewind_sc > SDL_SCANCODE_UNKNOWN && rewind_sc < SDL_NUM_SCANCODES &&
-         ks[rewind_sc]) || assist_pad_down(b->controller, b->assist_pad[0]);
+         ks[rewind_sc]) || b->pad_rewind_down;
     const Uint32 rewind_now = SDL_GetTicks();
     ev.rewind = rewind_down &&
         (!b->assist_rewind_was_down ||
