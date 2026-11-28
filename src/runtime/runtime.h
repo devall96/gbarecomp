@@ -169,6 +169,9 @@ struct RunOptions {
     // its resource bounds; the implementation remains engine-owned and
     // reusable. Slot hotkeys continue to cover 1-9, while menus can reach 10.
     bool expose_assist_tools = false;
+    // Hide the launcher's "Skip launcher on boot" and ignore a saved skip: for
+    // front ends (a multi-game picker) that open the launcher page on purpose.
+    bool launcher_hide_skip_launcher = false;
     // Fast boot: games whose start-up logos cannot be skipped set how many
     // guest frames (counted from the cart entry) to run at turbo, muted and
     // mostly unpresented, after skipping the BIOS intro. Non-zero adds a

@@ -373,6 +373,7 @@ inline void seam_assist_metadata(const gbarecomp::RunOptions& opts,
         RECOMP_LAUNCHER_PAD_AXIS(5, 1),
     };
     gi.has_assist_tools = opts.expose_assist_tools ? 1 : 0;
+    gi.hide_skip_launcher = opts.launcher_hide_skip_launcher ? 1 : 0;
     gi.assist_tools_note =
         "Rewind returns to a recent point kept in memory. Fast-forward runs "
         "without the normal frame limiter. Keyboard and controller controls "
@@ -874,6 +875,8 @@ inline int gbarecomp_launcher_preboot(std::vector<std::string>& args,
             opts.assist_fast_forward_multiplier_default, 2, 10);
     SeamSolar solar;
     if (opts.has_solar_sensor) seam_solar_load(config_path, &solar);
+    // A front end that hides the option also ignores an old saved skip.
+    if (opts.launcher_hide_skip_launcher) cfg.skip_launcher = 0;
     const bool saved_or_cli_skip =
 #if defined(RECOMP_LAUNCHER_HAS_LAUNCH_OPTIONS)
         recomp_launcher_cli_should_skip(launcher_mode, cfg.skip_launcher) ||
