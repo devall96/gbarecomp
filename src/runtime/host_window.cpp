@@ -809,7 +809,15 @@ void close_game_controller(Backend* b) {
 #if defined(GBARECOMP_GBA_PAD_BINDS)
 void load_controller_bindings(Backend* b) {
     std::string directory=b->input_config_dir;
+#if defined(__APPLE__)
+    // Before load_input_config names the folder, a controller can already be
+    // open. SDL_GetBasePath is Contents/Resources inside a .app, and a default
+    // input.ini written there breaks the bundle's signature; a bundled game
+    // runs from its data folder, so use the working directory.
+    if(directory.empty()) directory=".";
+#else
     if(directory.empty()) {char* base=SDL_GetBasePath();if(base){directory=base;SDL_free(base);}}
+#endif
     const std::string path=directory+"/input.ini";
     char guid[40]={};
     if(b->controller) SDL_JoystickGetGUIDString(SDL_JoystickGetGUID(
