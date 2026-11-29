@@ -2342,6 +2342,12 @@ bool HostWindow::open(int scale, int base_w, int base_h, const char* title,
     // Explicit unattended native-front-end override; owner handoffs omit it.
     if (const char* hidden = std::getenv("GBARECOMP_QA_HIDDEN"); hidden && hidden[0] == '1')
         window_flags = (window_flags & ~SDL_WINDOW_SHOWN) | SDL_WINDOW_HIDDEN;
+#if defined(__APPLE__)
+    // Retina: draw at the panel's pixels, not points the compositor doubles
+    // (soft at non-integer fullscreen scales). Layout already works in
+    // renderer output pixels, and host chrome converts to window points.
+    window_flags |= SDL_WINDOW_ALLOW_HIGHDPI;
+#endif
     b->window = SDL_CreateWindow(title ? title : "gbarecomp",
                                  SDL_WINDOWPOS_CENTERED,
                                  SDL_WINDOWPOS_CENTERED,
