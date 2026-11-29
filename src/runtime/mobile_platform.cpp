@@ -10,7 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 
-#if defined(__linux__)
+#if defined(__linux__) || defined(__APPLE__)
 #include <pthread.h>
 #endif
 
@@ -122,6 +122,18 @@ void host_stack_guard_arm_current(std::size_t reserve_bytes) {
             g_stack_guard_crit_lo = lo + crit;
         }
         pthread_attr_destroy(&attr);
+    }
+#elif defined(__APPLE__)
+    // Darwin reports the stack's top (highest address) and its size.
+    const std::uintptr_t hi =
+        reinterpret_cast<std::uintptr_t>(pthread_get_stackaddr_np(pthread_self()));
+    const std::size_t size = pthread_get_stacksize_np(pthread_self());
+    if (hi != 0 && size != 0 && hi > size) {
+        const std::uintptr_t lo = hi - size;
+        const std::size_t margin = reserve_bytes < size ? reserve_bytes : size / 2u;
+        g_stack_guard_lo = lo + margin;
+        const std::size_t crit = (size / 16u) < 512u * 1024u ? size / 16u : 512u * 1024u;
+        g_stack_guard_crit_lo = lo + crit;
     }
 #else
     (void)reserve_bytes;
