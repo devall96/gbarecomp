@@ -3572,6 +3572,14 @@ void HostWindow::set_fullscreen(int mode) {
 #endif
     if (mode < 0) mode = 0;
     if (mode > 2) mode = 2;
+#if defined(__APPLE__)
+    // macOS has no exclusive mode worth having: SDL3 switched the panel to a
+    // scaled mode (2048x1326 on a 1710x1107-point MacBook Air), blanked the
+    // screen for most of a second per switch and could leave the display
+    // stuck after leaving it. Desktop fullscreen looks the same for a GBA
+    // picture, so a saved or chosen "exclusive" uses it.
+    if (mode == 2) mode = 1;
+#endif
     if (b->fullscreen == mode) return;
     // 0 windowed, 1 borderless desktop, 2 exclusive fullscreen.
     Uint32 flag = mode == 2 ? SDL_WINDOW_FULLSCREEN
