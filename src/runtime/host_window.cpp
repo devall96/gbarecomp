@@ -2317,6 +2317,12 @@ bool HostWindow::open(int scale, int base_w, int base_h, const char* title,
     if (orientation_policy_ == 2) window_flags |= SDL_WINDOW_RESIZABLE;
     window_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_BORDERLESS;
 #endif
+#if defined(__APPLE__)
+    // Retina: draw at the panel's pixels, not points the compositor doubles
+    // (soft at non-integer fullscreen scales). Layout already works in
+    // renderer output pixels, and host chrome converts to window points.
+    window_flags |= SDL_WINDOW_ALLOW_HIGHDPI;
+#endif
     b->window = SDL_CreateWindow(title ? title : "gbarecomp",
                                  SDL_WINDOWPOS_CENTERED,
                                  SDL_WINDOWPOS_CENTERED,
