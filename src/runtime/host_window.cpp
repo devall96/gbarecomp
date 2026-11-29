@@ -1714,6 +1714,17 @@ void draw_host_chrome(Backend* b, HostOverlay& ov, bool menu_open) {
     draw_engine_long_press(b, ov);
 }
 
+// True when SDL2 is sdl2-compat on top of SDL3 (it reports patch 50+), whose
+// logical-size, scale and viewport state differ from classic SDL2's.
+bool sdl2_compat_runtime() {
+    static const bool compat = [] {
+        SDL_version v{};
+        SDL_GetVersion(&v);
+        return v.major == 2 && v.patch >= 50;
+    }();
+    return compat;
+}
+
 void render_host_layers(Backend* b) {
 #if defined(GBARECOMP_RUNTIME_UI)
     const bool menu_open = runtime_menu_open(b);
@@ -1776,9 +1787,19 @@ void render_host_layers(Backend* b) {
     }
 
     SDL_RenderSetLogicalSize(b->renderer, logical_w, logical_h);
-    SDL_RenderSetScale(b->renderer, 1.0f, 1.0f);
-    SDL_RenderSetViewport(b->renderer, &viewport);
-    SDL_RenderSetScale(b->renderer, scale_x, scale_y);
+    if (sdl2_compat_runtime() && logical_w > 0 && logical_h > 0) {
+        // sdl2-compat (SDL2 on SDL3: Homebrew and current Linux distros)
+        // keeps SDL3's logical presentation apart from the render scale and
+        // viewport. Re-applying the scale read above multiplied it every
+        // frame (3x, 9x, ... inf, the picture left the window), and the
+        // full-drawable viewport set above stays in logical units. Resetting
+        // the viewport gives back exactly the logical presentation.
+        SDL_RenderSetViewport(b->renderer, nullptr);
+    } else {
+        SDL_RenderSetScale(b->renderer, 1.0f, 1.0f);
+        SDL_RenderSetViewport(b->renderer, &viewport);
+        SDL_RenderSetScale(b->renderer, scale_x, scale_y);
+    }
     SDL_SetRenderDrawBlendMode(b->renderer, SDL_BLENDMODE_NONE);
 }
 
@@ -3282,6 +3303,7 @@ void HostWindow::present(const uint8_t* rgb888, unsigned sampled_w, unsigned sam
         }
         SDL_SetRenderDrawBlendMode(b->renderer, SDL_BLENDMODE_NONE);
         SDL_RenderSetLogicalSize(b->renderer, logical_w, logical_h);
+        if (sdl2_compat_runtime()) SDL_RenderSetViewport(b->renderer, nullptr);
     }
     // Present-time LCD pixel grid: thin dark gaps between game pixels, like
     // the GBA panel's dot matrix. Needs >= 3 host pixels per game pixel.
@@ -3307,8 +3329,10 @@ void HostWindow::present(const uint8_t* rgb888, unsigned sampled_w, unsigned sam
             SDL_RenderFillRect(b->renderer, &band);
         }
         SDL_SetRenderDrawBlendMode(b->renderer, SDL_BLENDMODE_NONE);
-        if (logical_w > 0 && logical_h > 0)
+        if (logical_w > 0 && logical_h > 0) {
             SDL_RenderSetLogicalSize(b->renderer, logical_w, logical_h);
+            if (sdl2_compat_runtime()) SDL_RenderSetViewport(b->renderer, nullptr);
+        }
     }
     render_host_layers(b);
     // MC-WS-002: time the present itself (vsync blocks here — or doesn't)
