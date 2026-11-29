@@ -106,6 +106,13 @@ std::string crash_log_path() {
     const ssize_t n = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
     if (n <= 0) return {};
     const std::string path(buf, static_cast<std::size_t>(n));
+#elif defined(__APPLE__)
+    // Not beside the program: inside a signed .app that is Contents/MacOS,
+    // and a new file there breaks the bundle's signature. A bundled game
+    // runs from its data folder, so the working directory is the place.
+    char buf[4096];
+    if (!getcwd(buf, sizeof(buf))) return {};
+    const std::string path = std::string(buf) + "/program";
 #else
     const std::string path;
 #endif
