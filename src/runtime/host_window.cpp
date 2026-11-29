@@ -1742,6 +1742,14 @@ void render_host_layers(Backend* b) {
     int logical_h = 0;
     SDL_Rect viewport{};
     float scale_x = 1.0f, scale_y = 1.0f;
+    // The in-game menu runs its setters from inside this draw. One that
+    // switches between the logical-size view and an explicit destination
+    // (integer scale, sharp filter, expanded view) applies the new renderer
+    // state itself; restoring the state saved here would undo it.
+    const auto explicit_view_now = [b] {
+        return b->expanded_view || b->resize_driven_view || b->integer_scale || b->sharp_filter;
+    };
+    const bool explicit_view_before = explicit_view_now();
     SDL_RenderGetLogicalSize(b->renderer, &logical_w, &logical_h);
     SDL_RenderGetScale(b->renderer, &scale_x, &scale_y);
     // Query the viewport in drawable pixels. At fractional logical scales,
@@ -1786,6 +1794,10 @@ void render_host_layers(Backend* b) {
 #endif
     }
 
+    if (explicit_view_now() != explicit_view_before) {
+        SDL_SetRenderDrawBlendMode(b->renderer, SDL_BLENDMODE_NONE);
+        return;
+    }
     SDL_RenderSetLogicalSize(b->renderer, logical_w, logical_h);
     if (sdl2_compat_runtime() && logical_w > 0 && logical_h > 0) {
         // sdl2-compat (SDL2 on SDL3: Homebrew and current Linux distros)
