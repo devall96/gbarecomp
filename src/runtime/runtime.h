@@ -378,6 +378,9 @@ struct RunOptions {
     // "Adaptive"), e.g. "Off" / "Widescreen".
     const char* ui_native_view_label = nullptr;
     const char* ui_adaptive_view_label = nullptr;
+    // The row's own name and help (nullptr: "View mode" and recomp-ui's text).
+    const char* ui_view_mode_row_label = nullptr;
+    const char* ui_view_mode_row_description = nullptr;
     // Show recomp-ui's controller-motion sensitivity surface. The runtime
     // remains responsible for discovering a sensor and mapping its angular
     // rate onto the cartridge peripheral.
