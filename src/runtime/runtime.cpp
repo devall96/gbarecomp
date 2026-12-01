@@ -3787,6 +3787,9 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
         runtime_ui_config.view_modes = RECOMP_RUNTIME_UI_VIEW_MODE_NATIVE;
         runtime_ui_config.native_view_label = opts.ui_native_view_label;
         runtime_ui_config.adaptive_view_label = opts.ui_adaptive_view_label;
+        runtime_ui_config.view_mode_row_label = opts.ui_view_mode_row_label;
+        runtime_ui_config.view_mode_row_description =
+            opts.ui_view_mode_row_description;
         if (opts.launcher_expose_widescreen && opts.max_view_width > 240)
             runtime_ui_config.view_modes |=
                 RECOMP_RUNTIME_UI_VIEW_MODE_FIXED_16_9;
