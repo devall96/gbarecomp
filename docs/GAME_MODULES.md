@@ -61,6 +61,12 @@ add it to `GbaModuleHost` (at the end), to `make_host()` in
 name fails to compile, on the developer's machine first, so a mismatch never
 reaches a player silently.
 
+ABI 2 (merge of mstan/main, December 2026) added block CPU timing
+(`g_runtime_slow_path`, `runtime_block_boundary`) to `GbaModuleHost`, and
+`image_dependencies` to `GbaModuleTables`: the generated dispatch table now
+registers the ROM ranges its code depends on, which the module hands to the
+host so guarded cheat writes see them.
+
 ## Checking it
 
 - A module build and a static build of the same generator output must produce

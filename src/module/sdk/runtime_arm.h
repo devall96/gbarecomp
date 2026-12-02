@@ -31,6 +31,7 @@ extern GbaModuleHost gbarecomp_module_host;
 #define g_runtime_waits (*gbarecomp_module_host.waits)
 #define g_runtime_thumb_alu_imm_override (*gbarecomp_module_host.thumb_alu_imm_override)
 #define g_runtime_native_ram_base (gbarecomp_module_host.native_ram_base())
+#define g_runtime_slow_path (*gbarecomp_module_host.slow_path)
 
 typedef int (*RuntimeThumbAluImmediateOverride)(uint32_t instruction_pc,
                                                 uint32_t original_value,
@@ -125,6 +126,9 @@ GBARECOMP_MODULE_FORWARD(uint32_t, runtime_current_pc, (void), ())
 GBARECOMP_MODULE_FORWARD(void, runtime_unimplemented_op, (const char* op, uint32_t pc), (op, pc))
 GBARECOMP_MODULE_FORWARD(void, runtime_note_interpreted_exception_return, (uint32_t m), (m))
 GBARECOMP_MODULE_FORWARD(void, runtime_restore_cpsr_from_spsr, (void), ())
+
+// ── Block CPU timing ──
+GBARECOMP_MODULE_FORWARD(bool, runtime_block_boundary, (uint32_t p), (p))
 
 #undef GBARECOMP_MODULE_FORWARD
 

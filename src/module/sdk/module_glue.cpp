@@ -25,6 +25,7 @@
 
 struct DispatchEntry;
 struct GbaSymbol;
+struct RuntimeNativeImageDependencies;
 
 extern "C" {
 
@@ -46,6 +47,12 @@ static const RuntimeNativeRamEntry* s_ram_entries;
 static uint32_t s_ram_entry_count;
 static const GbaSymbol* s_symbols;
 static unsigned s_symbol_count;
+static const RuntimeNativeImageDependencies* s_image_dependencies;
+
+void runtime_register_native_image_dependencies(
+        const RuntimeNativeImageDependencies* dependencies) {
+    s_image_dependencies = dependencies;
+}
 
 void runtime_register_native_ram_templates(const RuntimeNativeRamTemplate* templates,
                                            uint32_t template_count,
@@ -92,6 +99,7 @@ GBARECOMP_MODULE_EXPORT int gbarecomp_module_init(const GbaModuleHost* host,
     out->ram_entry_count = s_ram_entry_count;
     out->symbols = s_symbols;
     out->symbol_count = s_symbol_count;
+    out->image_dependencies = s_image_dependencies;
     return 1;
 }
 
