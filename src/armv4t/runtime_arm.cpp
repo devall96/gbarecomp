@@ -8,6 +8,7 @@
 // interpreter's case in src/armv4t/interpreter.cpp.
 
 #include "runtime_arm.h"
+#include "runtime_stats.h"
 #include "runtime_context.h"
 #include "symbol_lookup.h"
 
@@ -45,6 +46,7 @@ extern "C" const unsigned kBiosDispatchTableLen;
 
 namespace {
 const RuntimeNativeProgram* g_selected_native_program = nullptr;
+const RuntimeNativeImageDependencies* g_original_image_dependencies = nullptr;
 // Tables from loaded game modules (src/runtime/game_module.cpp) replace the
 // ones linked into the executable, which a module build leaves empty.
 const DispatchEntry* g_module_cart_dispatch = nullptr;
@@ -65,6 +67,15 @@ const DispatchEntry* bios_dispatch() {
 unsigned bios_dispatch_count() {
     return g_module_bios_dispatch ? g_module_bios_dispatch_count : kBiosDispatchTableLen;
 }
+}
+
+extern "C" void runtime_register_native_image_dependencies(
+        const RuntimeNativeImageDependencies* dependencies) {
+    g_original_image_dependencies = dependencies;
+}
+extern "C" const RuntimeNativeImageDependencies* runtime_native_image_dependencies() {
+    return g_selected_native_program ? g_selected_native_program->image_dependencies
+                                     : g_original_image_dependencies;
 }
 
 extern "C" void runtime_install_module_dispatch(int bios, const DispatchEntry* table,
@@ -101,6 +112,11 @@ extern "C" RuntimeDispatchObserver g_runtime_dispatch_observer = nullptr;
 extern "C" uint32_t g_runtime_observed_pcs[RUNTIME_MAX_OBSERVED_PCS] = {};
 extern "C" unsigned g_runtime_observed_pc_count = 0;
 extern "C" RuntimeForceInterpHook g_runtime_force_interp_hook = nullptr;
+// Block CPU timing: nonzero asks block-timed generated code for an instruction
+// boundary (see runtime_arm.h). Production sets it in runtime_bus_bridge.cpp.
+extern "C" uint32_t g_runtime_slow_path = 0;
+// 0 while the firmware boot intro runs; set at the first cartridge dispatch.
+extern "C" uint32_t g_bios_cart_started = 1;
 extern "C" int g_runtime_force_interp_step_active = 0;
 
 // VBlank-start counter (defined in src/runtime/runtime_bus_bridge.cpp).
@@ -113,11 +129,13 @@ gbarecomp::RuntimeArmContext* g_resumable_context = nullptr;
 bool g_return_yield = false, g_dispatch_suspended = false;
 std::uint32_t g_suspended_pc = 0;
 
+#if GBARECOMP_DEBUG_RINGS
 constexpr uint32_t kTraceSize = 4096u;
 RuntimeTraceEntry g_trace[kTraceSize] = {};
 uint32_t g_trace_write = 0;
 uint32_t g_trace_count = 0;
 uint32_t g_trace_seq = 0;
+#endif
 
 constexpr uint32_t kCallReturnStackSize = 1024u;
 uint32_t g_call_return_stack[kCallReturnStackSize] = {};
@@ -183,11 +201,13 @@ bool trace_enabled_from_env() {
 }  // namespace
 
 extern "C" unsigned g_runtime_trace_enabled =
-    trace_enabled_from_env() ? 1u : 0u;
+    GBARECOMP_DEBUG_RINGS ? 1u : 0u;
 
 extern "C" void runtime_trace_event(uint32_t kind, uint32_t pc,
                                      uint32_t addr, uint32_t value,
                                      uint32_t aux) {
+#if GBARECOMP_DEBUG_RINGS
+
     if (!g_runtime_trace_enabled) return;
     RuntimeTraceEntry& e = g_trace[g_trace_write];
     e.seq = ++g_trace_seq;
@@ -332,23 +352,35 @@ extern "C" void runtime_trace_event(uint32_t kind, uint32_t pc,
         runtime_trace_dump_recent(160);
         std::abort();
     }
+
+#else
+
+#endif
 }
 
 extern "C" void runtime_trace_reset(void) {
+#if GBARECOMP_DEBUG_RINGS
+
     g_trace_write = 0;
     g_trace_count = 0;
     g_trace_seq = 0;
     g_runtime_cycles = 0;  // cycle clock shares the machine-reset lifecycle
-    g_runtime_trace_enabled = trace_enabled_from_env() ? 1u : 0u;
+    g_runtime_trace_enabled = GBARECOMP_DEBUG_RINGS ? 1u : 0u;
     // Arm per-instruction fingerprinting for the whole run if requested, so the
     // ring is always-on from reset (no arm-then-run latency gap) and we query it
     // after the fact. Also settable via the TCP `insn_trace` command.
     const char* it = std::getenv("GBARECOMP_INSN_TRACE");
     g_runtime_insn_trace = (it && it[0] && it[0] != '0') ? 1u : 0u;
     runtime_fp_reset();
+
+#else
+    g_runtime_cycles = 0; g_runtime_trace_enabled = 0; g_runtime_insn_trace = 0;
+#endif
 }
 
 extern "C" void runtime_trace_dump_recent(uint32_t max_entries) {
+#if GBARECOMP_DEBUG_RINGS
+
     if (max_entries > g_trace_count) max_entries = g_trace_count;
     std::fprintf(stderr, "runtime_trace: last %u event(s)\n", max_entries);
     uint32_t start = (g_trace_write + kTraceSize - max_entries) % kTraceSize;
@@ -384,10 +416,16 @@ extern "C" void runtime_trace_dump_recent(uint32_t max_entries) {
                      e.addr, databuf, e.value, e.aux, e.r0, e.r1, e.r2, e.r3,
                      e.r4, e.r5, e.r12, e.r13, e.r14);
     }
+
+#else
+
+#endif
 }
 
 extern "C" uint32_t runtime_trace_copy_recent(RuntimeTraceEntry* out,
                                                uint32_t max_entries) {
+#if GBARECOMP_DEBUG_RINGS
+
     if (!out || max_entries == 0 || !g_runtime_trace_enabled) return 0;
     if (max_entries > g_trace_count) max_entries = g_trace_count;
     uint32_t start = (g_trace_write + kTraceSize - max_entries) % kTraceSize;
@@ -395,6 +433,10 @@ extern "C" uint32_t runtime_trace_copy_recent(RuntimeTraceEntry* out,
         out[i] = g_trace[(start + i) % kTraceSize];
     }
     return max_entries;
+
+#else
+    return 0;
+#endif
 }
 
 // ── Per-instruction fingerprint ring ───────────────────────────────
@@ -426,13 +468,17 @@ namespace {
 // the MC-HP-002 divergence onset (~f3644, deep in the run) needs a wider window
 // so one dump spans both the pre-divergence anchor and the first divergent insn.
 // 80 bytes/entry → ~640 MB, only touched when armed (GBARECOMP_INSN_TRACE=1).
+#if GBARECOMP_DEBUG_RINGS
 constexpr uint32_t kFpSize = 1u << 23;
 RuntimeFpEntry* g_fp = nullptr;       // lazily allocated on first arm
 uint32_t        g_fp_write = 0;
 uint32_t        g_fp_count = 0;
+#endif
 }  // namespace
 
 extern "C" void runtime_insn_fp(void) {
+#if GBARECOMP_DEBUG_RINGS
+
     if (!g_fp) {
         g_fp = static_cast<RuntimeFpEntry*>(
             std::calloc(kFpSize, sizeof(RuntimeFpEntry)));
@@ -445,6 +491,10 @@ extern "C" void runtime_insn_fp(void) {
     for (int i = 0; i < 16; ++i) e.r[i] = g_cpu.R[i];
     g_fp_write = (g_fp_write + 1u) % kFpSize;
     if (g_fp_count < kFpSize) ++g_fp_count;
+
+#else
+
+#endif
 }
 
 // ── SWI-return continuation ledger (issue #30 R1 containment) ────────
@@ -503,14 +553,28 @@ static void swi_ledger_push(uint32_t continuation, uint32_t return_pc) {
 }
 
 extern "C" void runtime_fp_reset(void) {
+#if GBARECOMP_DEBUG_RINGS
+
     g_fp_write = 0;
     g_fp_count = 0;
     // Trace reset also runs after load; execution continuations survive it.
+
+#else
+
+#endif
 }
 
-extern "C" uint32_t runtime_fp_count(void) { return g_fp_count; }
+extern "C" uint32_t runtime_fp_count(void) {
+#if GBARECOMP_DEBUG_RINGS
+ return g_fp_count;
+#else
+    return 0;
+#endif
+}
 
 extern "C" uint32_t runtime_fp_save_file(const char* path) {
+#if GBARECOMP_DEBUG_RINGS
+
     if (!path || !g_fp || g_fp_count == 0) return 0;
     std::FILE* f = std::fopen(path, "wb");
     if (!f) return 0;
@@ -526,6 +590,10 @@ extern "C" uint32_t runtime_fp_save_file(const char* path) {
     }
     std::fclose(f);
     return g_fp_count;
+
+#else
+    return 0;
+#endif
 }
 
 // Dump the LAST `n` fingerprint records (oldest-first within the window) as a
@@ -538,6 +606,8 @@ extern "C" uint32_t runtime_fp_save_file(const char* path) {
 // the game thread at the watchdog trip, so this is single-threaded w.r.t. the
 // ring writes.
 extern "C" uint32_t runtime_fp_save_tail_csv(const char* path, uint32_t n) {
+#if GBARECOMP_DEBUG_RINGS
+
     if (!path || !g_fp || g_fp_count == 0) return 0;
     if (n == 0 || n > g_fp_count) n = g_fp_count;
     std::FILE* f = std::fopen(path, "w");
@@ -555,6 +625,10 @@ extern "C" uint32_t runtime_fp_save_tail_csv(const char* path, uint32_t n) {
     }
     std::fclose(f);
     return n;
+
+#else
+    return 0;
+#endif
 }
 
 // Filter the insn-fingerprint ring by guest PC: collect up to `max_hits`
@@ -564,6 +638,8 @@ extern "C" uint32_t runtime_fp_save_tail_csv(const char* path, uint32_t n) {
 // the ring armed (GBARECOMP_INSN_TRACE) — empty otherwise.
 extern "C" uint32_t runtime_fp_query_pc(uint32_t pc, uint32_t max_hits,
                                         unsigned long long* out_cycles) {
+#if GBARECOMP_DEBUG_RINGS
+
     if (!g_fp || g_fp_count == 0 || !out_cycles || max_hits == 0) return 0;
     uint32_t start = (g_fp_write + kFpSize - g_fp_count) % kFpSize;
     uint32_t found = 0;
@@ -572,6 +648,10 @@ extern "C" uint32_t runtime_fp_query_pc(uint32_t pc, uint32_t max_hits,
         if (e.pc == pc) out_cycles[found++] = e.cycles;
     }
     return found;
+
+#else
+    return 0;
+#endif
 }
 
 // Read-only current recompiled-CPU PC, for always-on observability taps that
@@ -588,17 +668,21 @@ extern "C" uint32_t runtime_current_pc(void) { return g_cpu.R[15]; }
 // `from_halt` flag distinguishes the wake-from-HALT delayed path from the
 // running immediate path. Dumped as CSV on exit when GBARECOMP_IRQ_LOG is set.
 namespace {
+#if GBARECOMP_DEBUG_RINGS
 constexpr uint32_t kIrqLogSize = 1u << 17;   // 131072 vectors (~32k+ frames)
 using IrqLogEntry = RuntimeIrqLogEntry;       // public type (runtime_arm.h)
 IrqLogEntry* g_irq_log = nullptr;
 uint32_t     g_irq_log_write = 0;
 uint32_t     g_irq_log_count = 0;
+#endif
 }  // namespace
 // Set by runtime_tick's wake-from-HALT path just before runtime_irq; cleared
 // after. Tells the log whether this vector woke the CPU from HALT.
 extern "C" uint32_t g_runtime_irq_from_halt = 0;
 
 extern "C" void runtime_irq_log_record(uint32_t src, uint32_t ret, uint32_t cpsr) {
+#if GBARECOMP_DEBUG_RINGS
+
     // Always-on ring (Release too): recording is unconditional so the live
     // irq_cap TCP query always has the window of interest without arming. The
     // env GBARECOMP_IRQ_LOG only governs the separate on-exit CSV dump. Purely
@@ -616,9 +700,15 @@ extern "C" void runtime_irq_log_record(uint32_t src, uint32_t ret, uint32_t cpsr
     e.from_halt = g_runtime_irq_from_halt;
     g_irq_log_write = (g_irq_log_write + 1u) % kIrqLogSize;
     if (g_irq_log_count < kIrqLogSize) ++g_irq_log_count;
+
+#else
+
+#endif
 }
 
 extern "C" uint32_t runtime_irq_log_save_file(const char* path) {
+#if GBARECOMP_DEBUG_RINGS
+
     if (!path || !g_irq_log || g_irq_log_count == 0) return 0;
     std::FILE* f = std::fopen(path, "wb");
     if (!f) return 0;
@@ -631,14 +721,26 @@ extern "C" uint32_t runtime_irq_log_save_file(const char* path) {
     }
     std::fclose(f);
     return g_irq_log_count;
+
+#else
+    return 0;
+#endif
 }
 
-extern "C" uint32_t runtime_irq_log_count(void) { return g_irq_log_count; }
+extern "C" uint32_t runtime_irq_log_count(void) {
+#if GBARECOMP_DEBUG_RINGS
+ return g_irq_log_count;
+#else
+    return 0;
+#endif
+}
 
 // Copy the most recent `max` IRQ-vector entries (oldest-first within the
 // window) for the live irq_cap TCP query. Non-mutating.
 extern "C" uint32_t runtime_irq_log_copy_recent(RuntimeIrqLogEntry* out,
                                                 uint32_t max) {
+#if GBARECOMP_DEBUG_RINGS
+
     if (!out || max == 0 || !g_irq_log || g_irq_log_count == 0) return 0;
     if (max > g_irq_log_count) max = g_irq_log_count;
     uint32_t start = (g_irq_log_write + kIrqLogSize - max) % kIrqLogSize;
@@ -646,6 +748,10 @@ extern "C" uint32_t runtime_irq_log_copy_recent(RuntimeIrqLogEntry* out,
         out[i] = g_irq_log[(start + i) % kIrqLogSize];
     }
     return max;
+
+#else
+    return 0;
+#endif
 }
 
 // ── SWI log (MC-HP-002 milestone-PC sequence) ──────────────────────
@@ -657,6 +763,7 @@ extern "C" uint32_t runtime_irq_log_copy_recent(RuntimeIrqLogEntry* out,
 // main-loop iteration (the recomp's 1-frame-ahead slip ~f272) and the IntrWait
 // flag state that produced it. Armed by env GBARECOMP_SWI_LOG; CSV on exit.
 namespace {
+#if GBARECOMP_DEBUG_RINGS
 constexpr uint32_t kSwiLogSize = 1u << 17;
 struct SwiLogEntry { unsigned long long cycles; uint32_t imm; uint32_t ret;
                      uint32_t r0; uint32_t r1; uint32_t r2; uint32_t lr;
@@ -664,11 +771,14 @@ struct SwiLogEntry { unsigned long long cycles; uint32_t imm; uint32_t ret;
 SwiLogEntry* g_swi_log = nullptr;
 uint32_t     g_swi_log_write = 0;
 uint32_t     g_swi_log_count = 0;
+#endif
 }  // namespace
 
 extern "C" void runtime_swi_log_record(uint32_t imm, uint32_t ret, uint32_t r0,
                                        uint32_t r1, uint32_t r2, uint32_t lr,
                                        uint32_t iwflags) {
+#if GBARECOMP_DEBUG_RINGS
+
     static int armed = -1;
     if (armed < 0) armed = std::getenv("GBARECOMP_SWI_LOG") ? 1 : 0;
     if (!armed) return;
@@ -683,9 +793,15 @@ extern "C" void runtime_swi_log_record(uint32_t imm, uint32_t ret, uint32_t r0,
     e.iwflags = iwflags;
     g_swi_log_write = (g_swi_log_write + 1u) % kSwiLogSize;
     if (g_swi_log_count < kSwiLogSize) ++g_swi_log_count;
+
+#else
+
+#endif
 }
 
 extern "C" uint32_t runtime_swi_log_save_file(const char* path) {
+#if GBARECOMP_DEBUG_RINGS
+
     if (!path || !g_swi_log || g_swi_log_count == 0) return 0;
     std::FILE* f = std::fopen(path, "wb");
     if (!f) return 0;
@@ -698,6 +814,10 @@ extern "C" uint32_t runtime_swi_log_save_file(const char* path) {
     }
     std::fclose(f);
     return g_swi_log_count;
+
+#else
+    return 0;
+#endif
 }
 
 // ── Bus binding ────────────────────────────────────────────────────
@@ -1037,6 +1157,9 @@ const DispatchEntry* dispatch_resolve(uint32_t target_pc) {
     if (gbarecomp::runtime_dispatch_suspended()) return nullptr;
     // Strip THUMB bit; codegen handles the mode via cpsr_T already.
     uint32_t pc = target_pc & ~1u;
+    // Native BIOS services start once the firmware has handed off to the
+    // cartridge; the boot intro keeps running the firmware's own code.
+    if (!g_bios_cart_started && pc >= 0x08000000u && pc < 0x0E000000u) g_bios_cart_started = 1;
     if (runtime_trace_enabled())
         runtime_trace_event(RUNTIME_TRACE_DISPATCH, pc, target_pc, 0, 0);
 
@@ -1093,8 +1216,10 @@ const DispatchEntry* dispatch_resolve(uint32_t target_pc) {
         // No byte-verified body matched. A fixed mutable-code entry describes
         // the old bytes and must not silently execute after a code rewrite.
     } else if (pc < kBiosRegionEnd) {
-        if (g_bios_hle_dispatch_hook && g_bios_hle_dispatch_hook(pc, thumb ? 1 : 0))
+        if (g_bios_hle_dispatch_hook && g_bios_hle_dispatch_hook(pc, thumb ? 1 : 0)) {
+            ++g_gba_stage.firmware_hle;
             return nullptr;
+        }
         entry = lookup_in(
             bios_dispatch(), bios_dispatch_count(), pc, thumb);
     } else {
@@ -1451,6 +1576,9 @@ extern "C" uint32_t runtime_mrs_spsr(void) {
 }
 
 extern "C" void runtime_msr_cpsr(uint32_t value, uint32_t mask) {
+    // A CPSR write can unmask a pending IRQ or change mode: block-timed code
+    // takes an instruction boundary next, as the exact emission would.
+    g_runtime_slow_path |= 1u;
     uint32_t bytewise = 0;
     if (mask & 1u) bytewise |= 0x000000FFu;
     if (mask & 2u) bytewise |= 0x0000FF00u;
@@ -1663,17 +1791,21 @@ bool swi_enter(uint32_t swi_imm) {
     // remains the correctness oracle; HLE is purely additive. The SWI number is
     // decoded the way the real BIOS reads it: THUMB from the low byte, ARM from
     // bits 23..16 (arm_decode stores the full 24-bit comment in swi_imm).
-    if (g_bios_hle_hook) {
+    // The firmware's own SWIs (the boot intro waiting on VBlank, for example)
+    // run the firmware: native services are for cartridge callers.
+    if (g_bios_hle_hook && g_bios_cart_started && return_address >= 0x00004000u) {
         bool thumb = (saved_cpsr & CPSR_T_BIT) != 0;
         uint32_t swi_num = thumb ? (swi_imm & 0xFFu) : ((swi_imm >> 16) & 0xFFu);
         // The hook ticks the service's cost; the SWI instruction itself
         // still took its 1S fetch (mGBA charges the same under HLE).
         if (g_bios_hle_hook(swi_num)) {
+            ++g_gba_stage.swi_hle;
             runtime_tick(1u + swi_fetch);
             return false;
         }
     }
 
+    ++g_gba_stage.swi_lle;
     // Switch to SVC mode. SPSR_svc gets the pre-SWI CPSR. LR_svc gets
     // the return address. R8..R12 don't change unless leaving FIQ.
     uint32_t new_cpsr =
@@ -1941,6 +2073,7 @@ void runtime_capture_arm_context(RuntimeArmContext& out) {
     out.entry_hook = g_runtime_fn_entry_hook;
     out.bios_hook = g_bios_hle_hook;
     out.bios_dispatch_hook = g_bios_hle_dispatch_hook;
+    out.bios_cart_started = g_bios_cart_started;
 }
 void runtime_restore_arm_context(const RuntimeArmContext& in) {
     if (in.swi_returns.size() > kSwiLedgerCap)
@@ -1968,6 +2101,7 @@ void runtime_restore_arm_context(const RuntimeArmContext& in) {
     g_runtime_fn_entry_hook = in.entry_hook;
     g_bios_hle_hook = in.bios_hook;
     g_bios_hle_dispatch_hook = in.bios_dispatch_hook;
+    g_bios_cart_started = in.bios_cart_started;
 }
 void runtime_set_resumable_context(RuntimeArmContext* context) {
     g_resumable_context = context;

@@ -107,6 +107,9 @@ GbaModuleHost make_host() {
     h.runtime_unimplemented_op = runtime_unimplemented_op;
     h.runtime_note_interpreted_exception_return = runtime_note_interpreted_exception_return;
     h.runtime_restore_cpsr_from_spsr = runtime_restore_cpsr_from_spsr;
+
+    h.slow_path = &g_runtime_slow_path;
+    h.runtime_block_boundary = runtime_block_boundary;
     return h;
 }
 
@@ -196,6 +199,10 @@ bool load_game_module(const std::string& path, GameModuleKind kind,
             static_cast<const RuntimeNativeRamTemplate*>(tables.ram_templates),
             tables.ram_template_count,
             static_cast<const RuntimeNativeRamEntry*>(tables.ram_entries), tables.ram_entry_count);
+    }
+    if (!bios && tables.image_dependencies) {
+        runtime_register_native_image_dependencies(
+            static_cast<const RuntimeNativeImageDependencies*>(tables.image_dependencies));
     }
     if (tables.symbols) {
         const auto* symbols = static_cast<const GbaSymbol*>(tables.symbols);

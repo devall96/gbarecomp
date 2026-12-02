@@ -23,7 +23,7 @@
 
 #include "runtime_arm_types.h"  // ArmCpuState, RuntimeWaitTable, RuntimeTraceEntry
 
-#define GBARECOMP_MODULE_ABI_VERSION 1u
+#define GBARECOMP_MODULE_ABI_VERSION 2u
 #define GBARECOMP_MODULE_INIT_SYMBOL "gbarecomp_module_init"
 
 enum GbaModuleKind : uint32_t {
@@ -122,6 +122,10 @@ struct GbaModuleHost {
     void (*runtime_unimplemented_op)(const char* op_name, uint32_t pc);
     void (*runtime_note_interpreted_exception_return)(uint32_t old_mode);
     void (*runtime_restore_cpsr_from_spsr)(void);
+
+    // ── Block CPU timing (ABI 2) ──
+    uint32_t* slow_path;                               // &g_runtime_slow_path
+    bool (*runtime_block_boundary)(uint32_t pending_cycles);
 };
 
 // What a module hands back. Pointers stay valid while the module is loaded.
@@ -139,6 +143,9 @@ struct GbaModuleTables {
     uint32_t ram_entry_count;
     const void* symbols;  // const GbaSymbol[symbol_count]
     uint32_t symbol_count;
+    // ABI 2: the ROM ranges the cart code depends on (cheat writes check them);
+    // const RuntimeNativeImageDependencies*, null when the module has none.
+    const void* image_dependencies;
 };
 
 // Exported by every module. Copies *host, fills *out and returns 1; returns 0
