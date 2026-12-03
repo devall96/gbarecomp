@@ -3284,7 +3284,10 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
     };
     struct FramePhaseRing {
         enum : int { kSize = 16384 };  // local class: no static data members
-        std::vector<FramePhaseSample> ring = std::vector<FramePhaseSample>(GBARECOMP_DEBUG_RINGS ? kSize : 0);
+        // Debug-ring builds always record. A release build records only when
+        // GBARECOMP_FRAME_PHASE asks for the CSV (frame-time suites).
+        bool enabled = GBARECOMP_DEBUG_RINGS != 0;
+        std::vector<FramePhaseSample> ring;
         uint64_t total = 0;
         uint64_t prev_exit_ns = 0;
         unsigned long long prev_compile_ns = 0;
@@ -3296,11 +3299,13 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
         double sum_us[11] = {};
         double sum_units[10] = {};
         FramePhaseRing() {
-            if (GBARECOMP_DEBUG_RINGS) {
-                if (const char* p = std::getenv("GBARECOMP_FRAME_PHASE"); p && *p) dump_path = p;
+            if (const char* p = std::getenv("GBARECOMP_FRAME_PHASE"); p && *p) {
+                dump_path = p;
+                enabled = true;
             }
+            if (enabled) ring.resize(kSize);
         }
-        bool active() const { return GBARECOMP_DEBUG_RINGS != 0; }
+        bool active() const { return enabled; }
         static uint64_t now_ns() {
             return static_cast<uint64_t>(
                 std::chrono::duration_cast<std::chrono::nanoseconds>(
