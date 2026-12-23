@@ -1335,6 +1335,17 @@ extern "C" bool runtime_should_yield(void) {
     return halted;
 }
 
+// The bridge's frame boundary. Interpreted code has no generated prologue, so a
+// bridged scene that never runs a native function would show no frame and take no
+// input. Returns 1 when a window is there to present to and to be closed from.
+extern "C" int runtime_bridge_present(void) {
+    if (!g_frame_present_hook || g_session_execution || g_irq_nest_depth != 0u)
+        return 0;
+    if (g_runtime_vblank_starts != g_runtime_yielded_vblank_start)
+        (void)runtime_should_yield();  // quit and state loads: the bridge checks both
+    return 1;
+}
+
 namespace gbarecomp {
 void runtime_capture_timing_context(RuntimeTimingContext& out) {
     out.cycles = g_runtime_cycles;

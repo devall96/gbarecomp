@@ -1,7 +1,8 @@
 // The bridge's runaway cap counts instructions since the guest last woke from
 // HALT. A missed callback that sleeps every frame (a cutscene) may stay on the
 // bridge as long as it likes, but must let go when the host quits or a state is
-// loaded; code that never sleeps must still abort.
+// loaded. Code that never sleeps aborts without a window; with one it goes on,
+// because the player sees every frame and can save, load or quit.
 #include "gba_bus.h"
 #include "gba_ppu.h"
 #include "runtime_arm.h"
@@ -37,6 +38,9 @@ int main() {
         0x1AFFFFF8u,  //        bne  sleep
         0xE12FFF1Eu,  //        bx   lr
         0xEAFFFFFEu,  // spin:  b    spin
+        0xE2544001u,  // busy:  subs r4, r4, #1
+        0x1AFFFFFDu,  //        bne  busy
+        0xE12FFF1Eu,  //        bx   lr
     };
     for (uint32_t i = 0; i < sizeof(program) / sizeof(program[0]); ++i)
         bus->write32(0x03000000u + i * 4u, program[i]);
@@ -67,6 +71,37 @@ int main() {
         std::printf("bounded pass ignored its budget\n");
         return 1;
     }
+
+    // Many short misses, together far over the cap: each has its own budget.
+    for (int i = 0; i < 40; ++i) {
+        g_cpu.R[4] = 5000;
+        if (runtime_bridge_interpret(0x03000024u, false, 0x03000100u, 0) != 1 ||
+            g_cpu.R[4] != 0u) {
+            std::printf("short bridge %d did not finish\n", i);
+            return 1;
+        }
+    }
+
+    // A scene that waits by looping, never by HALT, past the cap: every frame is
+    // presented and the scene ends by itself.
+    int presents = 0;
+    runtime_set_frame_present_hook([&presents] { ++presents; return false; });
+    unsigned long long frames = g_runtime_vblank_starts;
+    g_cpu.R[4] = 4 * kCap;
+    const int busy = runtime_bridge_interpret(0x03000024u, false, 0x03000100u, 0);
+    frames = g_runtime_vblank_starts - frames;
+    std::printf("busy scene: result=%d frames=%llu presented=%d\n", busy, frames, presents);
+    if (busy != 1 || g_cpu.R[4] != 0u || frames < 4 ||
+        static_cast<unsigned long long>(presents) + 1 < frames) return 1;
+
+    // The same loop without an end: closing the window ends it.
+    presents = 0;
+    runtime_set_frame_present_hook([&presents] { return ++presents == 20; });
+    if (runtime_bridge_interpret(0x03000020u, false, 0x03000100u, 0) != 1 || presents != 20) {
+        std::printf("a hang could not be closed\n");
+        return 1;
+    }
+    runtime_set_frame_present_hook(nullptr);
 
     // Loading a state mid-scene: the restored moment has its own call chain and
     // never returns to this bridge's stop address, so the bridge must end there.

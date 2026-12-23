@@ -656,6 +656,7 @@ extern "C" uint32_t g_irq_nest_depth;
 extern "C" uint32_t g_irq_iret_depth;
 extern "C" unsigned long long g_runtime_irq_entries;
 extern "C" int runtime_frame_quit_requested();  // runtime_bus_bridge.cpp
+extern "C" int runtime_bridge_present();        // runtime_bus_bridge.cpp
 
 // runtime_bridge_interpret — the interpret-the-missed-subtree core, factored out
 // of runtime_dispatch_miss so the P6 sljit differential gate can reuse it as its
@@ -782,6 +783,7 @@ extern "C" int runtime_bridge_interpret(uint32_t entry_pc, bool entry_thumb,
     std::vector<std::uint32_t> call_nest;
     g_bridge_max_call_depth = 0;
     std::uint64_t iters = 0;       // since the last wake from HALT (default cap)
+    bool cap_reported = false;
     bool was_halted = false;
     std::uint64_t bridged_insns = 0;
     BridgeHistory hist;
@@ -845,6 +847,8 @@ extern "C" int runtime_bridge_interpret(uint32_t entry_pc, bool entry_thumb,
         const bool was_thumb = cpu.thumb;
         const std::uint32_t old_mode = cpu.cpsr.mode;
         g_cpu.R[15] = pc;  // store_interp already set this; explicit for clarity
+        const bool windowed =
+            max_instrs == 0u && !irq_cont && runtime_bridge_present() != 0;
         // The host asked to quit from inside this subtree (window closed during a
         // scene the bridge is running). Native frames unwind to the runner on
         // their next runtime_should_yield(); hand the guest over at this
@@ -1055,6 +1059,28 @@ extern "C" int runtime_bridge_interpret(uint32_t entry_pc, bool entry_thumb,
                 }
             }
             runtime_trace_dump_recent(96);
+            // With a window the player still sees frames and has the menu, so a
+            // long scene goes on, and a real hang can be left without losing the
+            // session: report it once instead of ending the program.
+            if (windowed) {
+                iters = 0;
+                if (!cap_reported) {
+                    cap_reported = true;
+                    report_bridge_state();
+                    g_interp_insns -= bridged_insns;  // counted again on return
+                    char message[256];
+                    std::snprintf(message, sizeof(message),
+                        "runtime_arm: SELF-HEAL bridge for 0x%08X ran %llu instructions "
+                        "without sleeping or returning to stop_pc=0x%08X (current "
+                        "pc=0x%08X). The game goes on.\n",
+                        entry_pc, static_cast<unsigned long long>(cap), stop_pc,
+                        cpu.R[15]);
+                    std::fputs(message, stderr);
+                    std::fflush(stderr);
+                    crash_log_write(message);
+                }
+                continue;
+            }
             report_bridge_state();
             fatal_abort("runtime_arm: SELF-HEAL bridge for 0x%08X exceeded %llu "
                 "instructions without sleeping or returning to stop_pc=0x%08X (current "
