@@ -1820,6 +1820,8 @@ void render_host_layers(Backend* b) {
         return b->expanded_view || b->resize_driven_view || b->integer_scale || b->sharp_filter;
     };
     const bool explicit_view_before = explicit_view_now();
+    int output_w = 0, output_h = 0;
+    SDL_GetRendererOutputSize(b->renderer, &output_w, &output_h);
     SDL_RenderGetLogicalSize(b->renderer, &logical_w, &logical_h);
     SDL_RenderGetScale(b->renderer, &scale_x, &scale_y);
     // Query the viewport in drawable pixels. At fractional logical scales,
@@ -1882,6 +1884,11 @@ void render_host_layers(Backend* b) {
         SDL_SetRenderDrawBlendMode(b->renderer, SDL_BLENDMODE_NONE);
         return;
     }
+    // A click on the window scale or Fullscreen has resized the window: the
+    // logical size set here fits it, the viewport and scale saved above don't.
+    int new_w = 0, new_h = 0;
+    SDL_GetRendererOutputSize(b->renderer, &new_w, &new_h);
+    const bool output_changed = new_w != output_w || new_h != output_h;
     SDL_RenderSetLogicalSize(b->renderer, logical_w, logical_h);
     if (sdl2_compat_runtime() && logical_w > 0 && logical_h > 0) {
         // sdl2-compat (SDL2 on SDL3: Homebrew and current Linux distros)
@@ -1891,7 +1898,7 @@ void render_host_layers(Backend* b) {
         // full-drawable viewport set above stays in logical units. Resetting
         // the viewport gives back exactly the logical presentation.
         SDL_RenderSetViewport(b->renderer, nullptr);
-    } else {
+    } else if (!output_changed) {
         SDL_RenderSetScale(b->renderer, 1.0f, 1.0f);
         SDL_RenderSetViewport(b->renderer, &viewport);
         SDL_RenderSetScale(b->renderer, scale_x, scale_y);
