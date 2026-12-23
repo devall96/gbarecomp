@@ -14,6 +14,8 @@ execute_process(
     ERROR_VARIABLE stderr)
 
 set(output "${stdout}\n${stderr}")
+# CMake wraps messages by path length; compare the words, not the line breaks.
+string(REGEX REPLACE "[ \n]+" " " output "${output}")
 if(result EQUAL 0)
     message(FATAL_ERROR "stale cartridge monolith configured successfully")
 endif()
