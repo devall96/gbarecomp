@@ -13,7 +13,13 @@ static int actions = 0;
 static void check(bool yes, const char* what) {
     if (!yes) { std::fprintf(stderr, "FAIL: %s\n", what); ++failures; }
 }
-static int run_action(void*, const RecompRuntimeUiItem*) { ++actions; return 0; }
+static gbarecomp::HostWindow* resize_window = nullptr;   // a click then changes its scale, as the menu's row does
+static int resize_by = 0;
+static int run_action(void*, const RecompRuntimeUiItem*) {
+    ++actions;
+    if (resize_window) resize_window->adjust_scale(resize_by);
+    return 0;
+}
 
 int main(int, char**) {
     SDL_setenv("SDL_VIDEODRIVER", "dummy", 1);
@@ -115,6 +121,33 @@ int main(int, char**) {
         click();
         check(actions == 1, "the first click counts at once after long keyboard play");
         toggle();
+
+        // A click that resizes the window: the game must fill the new size, in
+        // the menu and after it. Asks the renderer and takes no picture: reading
+        // pixels sets the viewport again and would repair what this looks for.
+        SDL_Renderer* renderer = SDL_GetRenderer(sdl);
+        auto fills = [&] {
+            int out_w = 0, out_h = 0;
+            float sx = 0, sy = 0;
+            SDL_Rect view{};
+            SDL_GetRendererOutputSize(renderer, &out_w, &out_h);
+            SDL_RenderGetScale(renderer, &sx, &sy);
+            SDL_RenderGetViewport(renderer, &view);
+            return sx * 240 == out_w && sy * 160 == out_h && view.x == 0 && view.y == 0 && view.w == 240 && view.h == 160;
+        };
+        check(renderer && fills(), "the game fills the window");
+        resize_window = &window;
+        for (int by : {1, -1}) {
+            resize_by = by; actions = 0;
+            const int before = w;
+            toggle(); point_at_row(); click();
+            SDL_GetWindowSize(sdl, &w, &h);
+            check(actions == 1 && w == before + by * 240, "a click changes the window scale");
+            check(fills(), "the game fills the window after a click changed its size");
+            point_away(); toggle();
+            check(!recomp_runtime_ui_is_open(ui) && fills(), "and still does when the menu is closed");
+        }
+        resize_window = nullptr;
 
 #if SDL_VERSION_ATLEAST(2, 24, 0)
         // The same with a controller: buttons from the game stay in the game.
