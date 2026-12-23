@@ -1,7 +1,7 @@
 // The bridge's runaway cap counts instructions since the guest last woke from
 // HALT. A missed callback that sleeps every frame (a cutscene) may stay on the
-// bridge as long as it likes, but must let go when the host quits; code that
-// never sleeps must still abort.
+// bridge as long as it likes, but must let go when the host quits or a state is
+// loaded; code that never sleeps must still abort.
 #include "gba_bus.h"
 #include "gba_ppu.h"
 #include "runtime_arm.h"
@@ -15,6 +15,7 @@
 #include <memory>
 
 void runtime_set_frame_present_hook(std::function<bool()>);  // runtime_bus_bridge.cpp
+void runtime_set_vblank_input_hook(std::function<void()>);   // runtime_bus_bridge.cpp
 
 namespace {
 constexpr uint32_t kFrames = 12;
@@ -64,6 +65,24 @@ int main() {
     g_cpu.R[4] = kFrames;
     if (runtime_bridge_interpret(0x03000000u, false, 0x03000100u, kCap) != 0) {
         std::printf("bounded pass ignored its budget\n");
+        return 1;
+    }
+
+    // Loading a state mid-scene: the restored moment has its own call chain and
+    // never returns to this bridge's stop address, so the bridge must end there.
+    // (Kept on, it would interpret the spin below until the cap aborts.)
+    int vblanks = 0;
+    runtime_set_vblank_input_hook([&vblanks] {
+        if (++vblanks != 3) return;
+        g_cpu.R[15] = 0x03000020u;
+        ++g_runtime_state_epoch;
+    });
+    g_cpu.R[4] = kFrames;
+    g_cpu.R[14] = 0x03000100u;
+    const int loaded = runtime_bridge_interpret(0x03000000u, false, 0x03000100u, 0);
+    runtime_set_vblank_input_hook(nullptr);
+    if (loaded != 1 || vblanks != 3 || g_cpu.R[15] != 0x03000020u) {
+        std::printf("bridge ran on after a state load\n");
         return 1;
     }
 

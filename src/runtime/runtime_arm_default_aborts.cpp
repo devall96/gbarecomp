@@ -787,6 +787,7 @@ extern "C" int runtime_bridge_interpret(uint32_t entry_pc, bool entry_thumb,
     BridgeHistory hist;
     const unsigned long long start_vblanks = g_runtime_vblank_starts;
     const unsigned long long start_cycles  = g_runtime_cycles;
+    const unsigned long long start_epoch   = g_runtime_state_epoch;
     // Everything a runaway report needs, printed before any abort out of the
     // bridge loop (the cap, an interpreter gap). Also folds this bridge's
     // instructions into the session tally so the abort-time coverage flush
@@ -847,8 +848,11 @@ extern "C" int runtime_bridge_interpret(uint32_t entry_pc, bool entry_thumb,
         // The host asked to quit from inside this subtree (window closed during a
         // scene the bridge is running). Native frames unwind to the runner on
         // their next runtime_should_yield(); hand the guest over at this
-        // instruction boundary so they can.
-        if (max_instrs == 0u && !irq_cont && runtime_frame_quit_requested()) {
+        // instruction boundary so they can. The same when a state was loaded:
+        // g_cpu is another moment of the game, to which this bridge's stop
+        // address and call nesting mean nothing.
+        if (max_instrs == 0u && !irq_cont &&
+            (runtime_frame_quit_requested() || g_runtime_state_epoch != start_epoch)) {
             g_interp_insns += bridged_insns;
             bus->set_bios_access_enabled(pc < 0x00004000u);
             return 1;
