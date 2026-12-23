@@ -360,6 +360,11 @@ int runtime_ui_set(void* opaque, const RecompRuntimeUiItem* item, int value) {
     // launcher profile's own keys, so a choice made here holds at the next
     // start (and in any other game that shares the config).
     if (std::strcmp(item->key, RECOMP_RUNTIME_UI_KEY_FULLSCREEN) == 0) {
+#if defined(__APPLE__)
+        // set_fullscreen has no exclusive mode here and stays borderless for
+        // it, so the row would never get back to the window: step over it.
+        if (value == 2) value = c->window->fullscreen() ? 0 : 1;
+#endif
         c->window->set_fullscreen(value);
         c->window->save_launcher_setting("fullscreen", c->window->fullscreen());
     } else if (std::strcmp(item->key, RECOMP_RUNTIME_UI_KEY_WINDOW_SCALE) == 0) {

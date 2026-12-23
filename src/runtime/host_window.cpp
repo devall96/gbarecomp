@@ -4242,7 +4242,21 @@ HostWindow::Events HostWindow::pump() {
         if (mouse_event && suppress_opening_touch) continue;
         if (b->runtime_imgui_ready) {
             ImGui::SetCurrentContext(b->runtime_imgui_context);
-            ImGui_ImplSDL2_ProcessEvent(&e);
+            // While the renderer has a logical size, SDL gives pointer events
+            // in game pixels; the menu works in window points, which
+            // SDL_GetMouseState always reports. `e` stays as it is for the game.
+            SDL_Event ui_event = e;
+            if (mouse_event) {
+                int x = 0, y = 0;
+                SDL_GetMouseState(&x, &y);
+                if (e.type == SDL_MOUSEMOTION) {
+                    ui_event.motion.x = x;
+                    ui_event.motion.y = y;
+                } else {
+                    ImGui::GetIO().AddMousePosEvent(static_cast<float>(x), static_cast<float>(y));
+                }
+            }
+            ImGui_ImplSDL2_ProcessEvent(&ui_event);
         }
         if (runtime_ui_event(b, e)) continue;
 #endif
