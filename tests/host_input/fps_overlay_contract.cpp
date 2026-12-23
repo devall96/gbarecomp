@@ -61,11 +61,13 @@ int main(int argc,char**argv) {
   auto render=[&](const char* name){capture_name=name;window.present(rgb.data());capture_name=nullptr;};
   render("off");window.set_fps_readout(true);auto start=SDL_GetTicks();while(SDL_GetTicks()-start<650){window.present(rgb.data());SDL_Delay(15);}render("on");
   window.set_fps_readout(false);render("off-again");
-  recomp_runtime_ui_open(ui);window.present(rgb.data());render("menu-off");window.set_fps_readout(true);start=SDL_GetTicks();while(SDL_GetTicks()-start<650){window.present(rgb.data());SDL_Delay(15);}render("menu-on");
+  // The menu slides in when it opens; compare it at rest.
+  recomp_runtime_ui_open(ui);start=SDL_GetTicks();while(SDL_GetTicks()-start<1500){window.present(rgb.data());SDL_Delay(15);}render("menu-off");window.set_fps_readout(true);start=SDL_GetTicks();while(SDL_GetTicks()-start<650){window.present(rgb.data());SDL_Delay(15);}render("menu-on");
   recomp_runtime_ui_close(ui);window.set_fps_readout(false);window.set_fullscreen(1);for(int i=0;i<10;++i){window.pump();window.present(rgb.data());SDL_Delay(15);}render("fullscreen-off");window.set_fps_readout(true);start=SDL_GetTicks();while(SDL_GetTicks()-start<650){window.present(rgb.data());SDL_Delay(15);}render("fullscreen-on");
   window.set_runtime_ui(nullptr);
  }
  recomp_runtime_ui_destroy(ui);SDL_Quit();
  bool pass=same("off","off-again")&&same("menu-off","menu-on")&&!same("off","menu-off")&&panel_only("off","on",mm)&&panel_only("fullscreen-off","fullscreen-on",mm);
+ std::printf("off again %d, menu %d, menu drawn %d\n",same("off","off-again"),same("menu-off","menu-on"),!same("off","menu-off"));
  std::printf("FPS overlay contract: %s\n",pass?"PASS":"FAIL");return pass?0:8;
 }

@@ -46,6 +46,7 @@
 
 #if defined(GBARECOMP_RUNTIME_UI)
 #include "imgui.h"
+#include "imgui_internal.h"  // ClearActiveID
 #include "imgui_impl_sdl2.h"
 #include "imgui_impl_sdlrenderer2.h"
 
@@ -1782,6 +1783,8 @@ void drop_imgui_input(Backend* b) {
     io.ClearEventsQueue();
     io.ClearInputKeys();    // and nothing held stays down
     io.ClearInputMouse();
+    // A row held while Esc closed the menu would count as clicked when it opens.
+    ImGui::ClearActiveID();
 }
 #endif
 

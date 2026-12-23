@@ -99,8 +99,8 @@ int main(int argc, char** argv) {
         auto* ui = recomp_runtime_ui_create(&config); check(ui != nullptr, "real shared menu model");
         if (!ui) return 1;
         touch.set_runtime_ui(ui);
+        // The tabbed menu opens on its first row: one Accept switches it.
         recomp_runtime_ui_open(ui);
-        recomp_runtime_ui_handle_input(ui, RECOMP_RUNTIME_UI_INPUT_ACCEPT, 1, 0);
         recomp_runtime_ui_handle_input(ui, RECOMP_RUNTIME_UI_INPUT_ACCEPT, 1, 0);
         int value = 1;
         check(!touch.touch_pad_visible() && gbarecomp::touch_controls_ui_get(&touch, &value) && !value,

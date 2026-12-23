@@ -110,7 +110,9 @@ int main(int, char**) {
         actions = 0;
         for (int i = 0; i < 1000; ++i) { key(SDL_SCANCODE_X, true); window.pump(); key(SDL_SCANCODE_X, false); window.pump(); }
         frames(1);
-        point_away(); toggle(); point_at_row(); click();
+        point_away(); toggle(); point_at_row();
+        check(recomp_runtime_ui_is_open(ui) && actions == 0, "nothing is clicked before the first click");
+        click();
         check(actions == 1, "the first click counts at once after long keyboard play");
         toggle();
 

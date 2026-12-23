@@ -980,6 +980,8 @@ if(Python3_Interpreter_FOUND)
     add_test(NAME web_runtime_config_tests
         COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/packaging/tests/test_web_runtime_config.py)
+    add_test(NAME recomp_json_tests
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/test_recomp_json.py)
 endif()
 
 # Portable packaging generation is a Unix-only shell path. Register its smoke
@@ -1736,10 +1738,16 @@ if(GBARECOMP_SDL2_OK AND EXISTS "${GBARECOMP_RUNTIME_UI_ROOT}/src/consoles/gba/g
         target_link_options(gba_display_contract_tests PRIVATE "-Wl,--wrap=SDL_RenderPresent")
         add_test(NAME gba_display_contract COMMAND gba_display_contract_tests
             "${CMAKE_CURRENT_BINARY_DIR}/display-contract-fixture")
+        add_executable(gba_fps_overlay_contract_tests tests/host_input/fps_overlay_contract.cpp)
+        target_link_gbarecomp_runtime_stack(gba_fps_overlay_contract_tests)
+        recomp_target_launcher_ui(gba_fps_overlay_contract_tests CONSOLE gba)
+        target_link_options(gba_fps_overlay_contract_tests PRIVATE "-Wl,--wrap=SDL_RenderPresent")
+        add_test(NAME gba_fps_overlay_contract COMMAND gba_fps_overlay_contract_tests)
     endif()
 endif()
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/hq2x.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/SkippedTests.cmake")
 
 # Console adapters retain serialization, device ownership, policies and guest
 # scheduling; these providers own the repeated host mechanisms.

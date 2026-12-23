@@ -63,10 +63,13 @@ int main(int argc,char** argv) {
     desc.button_mask=(1u<<SDL_CONTROLLER_BUTTON_MAX)-1u; desc.axis_mask=(1u<<SDL_CONTROLLER_AXIS_MAX)-1u;
     int device=SDL_JoystickAttachVirtualEx(&desc); check(device>=0,"virtual controller attached");
     SDL_Joystick* pad=SDL_JoystickOpen(device); check(pad!=nullptr,"virtual joystick open");
-    RecompRuntimeUiItem items[5]{};
+    // Five tabs; the first has four rows, the others one each.
+    RecompRuntimeUiItem items[8]{};
     const char* names[]={"One","Two","Three","Four","Five"};
     for (int i=0;i<5;++i) { items[i].key=names[i];items[i].label=names[i];items[i].section=names[i];items[i].type=RECOMP_RUNTIME_UI_ACTION; }
-    RecompRuntimeUiConfig config{}; config.title="Menu contract"; config.items=items;config.item_count=5;
+    const char* rows[]={"Row 2","Row 3","Row 4"};
+    for (int i=0;i<3;++i) { items[5+i]=items[0];items[5+i].key=items[5+i].label=rows[i]; }
+    RecompRuntimeUiConfig config{}; config.title="Menu contract"; config.items=items;config.item_count=8;
     auto* ui=recomp_runtime_ui_create(&config); check(ui!=nullptr,"menu model created");
     if (!ui || !pad || device < 0) return 1;
     {
@@ -329,12 +332,24 @@ int main(int argc,char** argv) {
         delete model;
         pump();
         button(SDL_CONTROLLER_BUTTON_LEFTSTICK,1); check(recomp_runtime_ui_is_open(ui),"L3 opens");button(SDL_CONTROLLER_BUTTON_LEFTSTICK,0);
-        button(SDL_CONTROLLER_BUTTON_DPAD_DOWN,1);check(ui->section_index==1,"D-pad navigates");
-        SDL_Delay(400);pump();check(ui->section_index==2,"held direction repeats");
-        button(SDL_CONTROLLER_BUTTON_DPAD_DOWN,0);auto stopped=ui->section_index;
-        SDL_Delay(120);pump();check(ui->section_index==stopped,"release stops repeat");
-        SDL_JoystickSetVirtualAxis(pad,SDL_CONTROLLER_AXIS_LEFTY,32767);pump();check(ui->section_index==3,"left stick navigates");
+        // The tabbed menu opens on the tab's rows: up and down move between
+        // them, the shoulder buttons between the tabs.
+        check(ui->section_count==5&&ui->section_index==0&&ui->row_index==0,"menu opens on the first tab's first row");
+        button(SDL_CONTROLLER_BUTTON_DPAD_DOWN,1);check(ui->row_index==1,"D-pad navigates");
+        SDL_Delay(400);pump();check(ui->row_index==2,"held direction repeats");
+        button(SDL_CONTROLLER_BUTTON_DPAD_DOWN,0);auto stopped=ui->row_index;
+        SDL_Delay(120);pump();check(ui->row_index==stopped,"release stops repeat");
+        SDL_JoystickSetVirtualAxis(pad,SDL_CONTROLLER_AXIS_LEFTY,32767);pump();check(ui->row_index==3,"left stick navigates");
         SDL_JoystickSetVirtualAxis(pad,SDL_CONTROLLER_AXIS_LEFTY,0);pump();
+        button(SDL_CONTROLLER_BUTTON_DPAD_UP,1);check(ui->row_index==2,"D-pad navigates up");button(SDL_CONTROLLER_BUTTON_DPAD_UP,0);
+        check(ui->section_index==0,"up and down stay on the tab");
+        for(size_t tab=1;tab<=5;++tab) {
+            button(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,1);button(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,0);
+            check(ui->section_index==tab%5&&ui->row_index==0,"right shoulder opens the next tab");
+        }
+        button(SDL_CONTROLLER_BUTTON_LEFTSHOULDER,1);button(SDL_CONTROLLER_BUTTON_LEFTSHOULDER,0);
+        check(ui->section_index==4,"left shoulder opens the previous tab");
+        button(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,1);button(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,0);
         button(SDL_CONTROLLER_BUTTON_RIGHTSTICK,1);check(!recomp_runtime_ui_is_open(ui),"R3 closes");button(SDL_CONTROLLER_BUTTON_RIGHTSTICK,0);
         button(SDL_CONTROLLER_BUTTON_BACK,1);button(SDL_CONTROLLER_BUTTON_START,1);check(recomp_runtime_ui_is_open(ui),"Select+Start opens");
         button(SDL_CONTROLLER_BUTTON_START,0);button(SDL_CONTROLLER_BUTTON_LEFTSTICK,1);
@@ -343,8 +358,8 @@ int main(int argc,char** argv) {
         button(SDL_CONTROLLER_BUTTON_LEFTSTICK,0);button(SDL_CONTROLLER_BUTTON_BACK,0);
         check((button(SDL_CONTROLLER_BUTTON_START,1).keyinput & 8u)==0,"ordinary Start restored after chord release");button(SDL_CONTROLLER_BUTTON_START,0);
         button(SDL_CONTROLLER_BUTTON_LEFTSTICK,1);button(SDL_CONTROLLER_BUTTON_LEFTSTICK,0);
-        button(SDL_CONTROLLER_BUTTON_DPAD_DOWN,1);auto editing_row=ui->section_index; ui->editing_text=1;
-        SDL_Delay(400);pump();check(ui->section_index==editing_row,"text editing suppresses held navigation");
+        button(SDL_CONTROLLER_BUTTON_DPAD_DOWN,1);auto editing_row=ui->row_index; ui->editing_text=1;
+        SDL_Delay(400);pump();check(ui->row_index==editing_row,"text editing suppresses held navigation");
         button(SDL_CONTROLLER_BUTTON_DPAD_DOWN,0);
         button(SDL_CONTROLLER_BUTTON_LEFTSTICK,1);check(!recomp_runtime_ui_is_open(ui),"L3 closes while text editing");
         ui->editing_text=0;
