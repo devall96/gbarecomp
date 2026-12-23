@@ -306,7 +306,8 @@ int runtime_has_static_entry(uint32_t pc, int thumb);
 // on-miss bridge). Non-zero → stop there instead: the gate passes the entry LR,
 // since a function reached by a computed jump (not a BL) has no matching
 // call-return frame and the stack-top contract would mis-target and run away.
-// max_instrs=0 → the default 200M abort-on-runaway; non-zero bounds the walk and
+// max_instrs=0 → abort-on-runaway after 200M instructions without the guest
+// waking from HALT; non-zero bounds the whole walk and
 // returns 0 (instead of aborting) if the stop isn't reached in that budget — the
 // gate uses this to fall back safely when its forced stop turns out wrong.
 // Returns 1 if it stopped cleanly at the stop address, 0 if it hit the budget.

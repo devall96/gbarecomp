@@ -1109,6 +1109,10 @@ void runtime_request_present_unwind() {
     if (g_in_frame_present_hook) g_frame_present_unwind = true;
 }
 
+extern "C" int runtime_frame_quit_requested() {
+    return g_frame_present_quit ? 1 : 0;
+}
+
 void runtime_set_host_service_hook(std::function<void()> h) {
     g_host_service_hook = std::move(h);
 }

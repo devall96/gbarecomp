@@ -179,8 +179,14 @@ std::string g_prog_sha1;
 
 // Hard backstop so a runaway bridge (e.g. an interpreted infinite loop
 // that never reaches the stop address) fails loudly instead of hanging
-// forever. Far above any real BIOS/cart subroutine length.
+// forever. Counted since the guest last slept and was woken by an interrupt,
+// not over the whole bridge: a missed callback can legitimately stay on the
+// bridge for minutes (a Webfoot cutscene callback returns only when the scene
+// ends, halting in its VBlank wait every frame), and total instructions cannot
+// tell that from a runaway. Code that never sleeps, or sleeps with nothing
+// left to wake it, still hits the cap.
 constexpr std::uint64_t kBridgeIterationCap = 200'000'000ull;
+std::uint64_t g_bridge_iteration_cap = kBridgeIterationCap;
 
 // Always-on, per-bridge history of the most recent control transfers, kept on
 // the bridge's own stack (no arming, no allocation) and printed by every bridge
@@ -232,6 +238,10 @@ std::uint32_t self_heal_distinct_misses() {
 }
 
 std::uint64_t self_heal_interpreted_insns() { return g_interp_insns; }
+
+void self_heal_set_bridge_cap_for_test(std::uint64_t cap) {
+    g_bridge_iteration_cap = cap != 0u ? cap : kBridgeIterationCap;
+}
 
 }  // namespace gbarecomp
 
@@ -645,6 +655,7 @@ extern "C" const char* g_tick_ctx;
 extern "C" uint32_t g_irq_nest_depth;
 extern "C" uint32_t g_irq_iret_depth;
 extern "C" unsigned long long g_runtime_irq_entries;
+extern "C" int runtime_frame_quit_requested();  // runtime_bus_bridge.cpp
 
 // runtime_bridge_interpret — the interpret-the-missed-subtree core, factored out
 // of runtime_dispatch_miss so the P6 sljit differential gate can reuse it as its
@@ -661,7 +672,7 @@ extern "C" int runtime_bridge_interpret(uint32_t entry_pc, bool entry_thumb,
 
     // Instruction budget: 0 → the default 200M abort-on-runaway (the on-miss
     // bridge); non-zero → a bounded gate pass that returns 0 instead of aborting.
-    const std::uint64_t cap = max_instrs != 0u ? max_instrs : kBridgeIterationCap;
+    const std::uint64_t cap = max_instrs != 0u ? max_instrs : g_bridge_iteration_cap;
 
     gba::GbaBus* bus = active_bus();
     if (!bus) {
@@ -770,7 +781,8 @@ extern "C" int runtime_bridge_interpret(uint32_t entry_pc, bool entry_thumb,
     // branch to avoid a spurious pop under-counting the depth.
     std::vector<std::uint32_t> call_nest;
     g_bridge_max_call_depth = 0;
-    std::uint64_t iters = 0;
+    std::uint64_t iters = 0;       // since the last wake from HALT (default cap)
+    bool was_halted = false;
     std::uint64_t bridged_insns = 0;
     BridgeHistory hist;
     const unsigned long long start_vblanks = g_runtime_vblank_starts;
@@ -832,6 +844,15 @@ extern "C" int runtime_bridge_interpret(uint32_t entry_pc, bool entry_thumb,
         const bool was_thumb = cpu.thumb;
         const std::uint32_t old_mode = cpu.cpsr.mode;
         g_cpu.R[15] = pc;  // store_interp already set this; explicit for clarity
+        // The host asked to quit from inside this subtree (window closed during a
+        // scene the bridge is running). Native frames unwind to the runner on
+        // their next runtime_should_yield(); hand the guest over at this
+        // instruction boundary so they can.
+        if (max_instrs == 0u && !irq_cont && runtime_frame_quit_requested()) {
+            g_interp_insns += bridged_insns;
+            bus->set_bios_access_enabled(pc < 0x00004000u);
+            return 1;
+        }
         // The bridge has no generated prologue, so it owns the entry decision.
         // Do this before fetch/fingerprint/timing. A handled callback authored
         // g_cpu's return state and replaces the entire bridged subtree.
@@ -1003,6 +1024,12 @@ extern "C" int runtime_bridge_interpret(uint32_t entry_pc, bool entry_thumb,
             break;
         }
 
+        // HALT entered, then ended by an interrupt: the guest is waiting frame by
+        // frame, not running away. A bounded gate pass keeps its hard budget.
+        const bool now_halted = bus->io().halted();
+        if (was_halted && !now_halted && max_instrs == 0u) iters = 0;
+        was_halted = now_halted;
+
         if (++iters > cap) {
             if (max_instrs != 0u) {
                 // Gate (bounded) mode: the validation's interp pass didn't reach
@@ -1026,10 +1053,10 @@ extern "C" int runtime_bridge_interpret(uint32_t entry_pc, bool entry_thumb,
             runtime_trace_dump_recent(96);
             report_bridge_state();
             fatal_abort("runtime_arm: SELF-HEAL bridge for 0x%08X exceeded %llu "
-                "instructions without returning to stop_pc=0x%08X (current "
+                "instructions without sleeping or returning to stop_pc=0x%08X (current "
                 "pc=0x%08X). Aborting rather than spinning silently.\n",
                 entry_pc,
-                static_cast<unsigned long long>(kBridgeIterationCap),
+                static_cast<unsigned long long>(cap),
                 stop_pc, cpu.R[15]);
         }
     }
