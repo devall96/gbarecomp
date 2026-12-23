@@ -505,6 +505,7 @@ struct Backend {
     RecompRuntimeUi* runtime_ui = nullptr;
     ImGuiContext* runtime_imgui_context = nullptr;
     bool runtime_imgui_ready = false;
+    bool runtime_menu_drawn = false;        // the last frame drew the menu
     // A touch gesture (unclaimed long press, three-finger tap, Back) can open
     // the runtime menu. Its eventual FINGERUP must not become a click on
     // whichever menu row appeared under the finger.
@@ -1770,6 +1771,20 @@ bool sdl2_compat_runtime() {
     return compat;
 }
 
+#if defined(GBARECOMP_RUNTIME_UI)
+// Forget the input ImGui has collected. pump() hands it every event, but only a
+// drawn ImGui frame uses them up: otherwise clicks and keys from the game wait
+// and are carried out in the menu when it opens.
+void drop_imgui_input(Backend* b) {
+    if (!b->runtime_imgui_ready) return;
+    ImGui::SetCurrentContext(b->runtime_imgui_context);
+    ImGuiIO& io = ImGui::GetIO();
+    io.ClearEventsQueue();
+    io.ClearInputKeys();    // and nothing held stays down
+    io.ClearInputMouse();
+}
+#endif
+
 void render_host_layers(Backend* b) {
 #if defined(GBARECOMP_RUNTIME_UI)
     const bool menu_open = runtime_menu_open(b);
@@ -1779,6 +1794,13 @@ void render_host_layers(Backend* b) {
     const bool chrome = !menu_open &&
         (b->host_overlay || b->fps_readout || (b->pad_visible && b->touch_controls) ||
          pad_toggle_available(b) || touch_input_enabled(b));
+#if defined(GBARECOMP_RUNTIME_UI)
+    // Also in the frame that opens the menu: after a stall, input from the game
+    // and the key that opened it arrive together. The menu is already open.
+    if ((!chrome && !menu_open) || (menu_open && !b->runtime_menu_drawn))
+        drop_imgui_input(b);
+    b->runtime_menu_drawn = menu_open;
+#endif
     if (!chrome && !menu_open) return;
 
     // Native GBA presentation uses a 240x160 SDL logical size. Host chrome

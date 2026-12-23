@@ -1704,6 +1704,14 @@ if(GBARECOMP_SDL2_OK AND EXISTS "${GBARECOMP_RUNTIME_UI_ROOT}/src/recomp_runtime
     set_tests_properties(gba_touch_controls_contract PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
+if(GBARECOMP_SDL2_OK AND EXISTS "${GBARECOMP_RUNTIME_UI_ROOT}/src/recomp_runtime_ui.h")
+    add_executable(gba_menu_input_contract_tests tests/host_input/menu_input_contract.cpp
+        tools/bios_smoke/dispatch_stub.cpp)
+    target_link_gbarecomp_runtime_stack(gba_menu_input_contract_tests)
+    recomp_target_launcher_ui(gba_menu_input_contract_tests CONSOLE gba)
+    add_test(NAME gba_menu_input_contract COMMAND gba_menu_input_contract_tests)
+endif()
+
 if(GBARECOMP_SDL2_OK AND EXISTS "${GBARECOMP_RUNTIME_UI_ROOT}/src/consoles/gba/gba_pad_binds.h")
     add_executable(gba_controller_menu_contract_tests tests/host_input/controller_menu_contract.cpp
         tools/bios_smoke/dispatch_stub.cpp)
