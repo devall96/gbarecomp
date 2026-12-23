@@ -1829,7 +1829,21 @@ void render_host_layers(Backend* b) {
             recomp_runtime_ui_render_imgui(b->runtime_ui);
         }
         ImGui::Render();
+#if defined(__APPLE__)
+        // Retina: the menu is laid out in window points, two pixels each, and
+        // ImGui's SDL backend leaves scaling its vertices to the renderer.
+        // The host chrome (menu closed) is laid out in drawable pixels.
+        float ui_sx = 1.0f, ui_sy = 1.0f;
+        SDL_RenderGetScale(b->renderer, &ui_sx, &ui_sy);
+        const ImVec2 points = ImGui::GetIO().DisplayFramebufferScale;
+        const bool scale_menu = menu_open && ui_sx == 1.0f && ui_sy == 1.0f &&
+            points.x > 0.0f && points.y > 0.0f;
+        if (scale_menu) SDL_RenderSetScale(b->renderer, points.x, points.y);
+#endif
         ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), b->renderer);
+#if defined(__APPLE__)
+        if (scale_menu) SDL_RenderSetScale(b->renderer, ui_sx, ui_sy);
+#endif
     } else
 #endif
     {
@@ -1903,7 +1917,13 @@ PresentationLayout current_presentation_layout(Backend* b, int* out_w, int* out_
         // live client dimensions that selected its logical width, so the
         // texture and destination cannot disagree on backends whose renderer
         // output stays pinned to the original streaming target.
-        if (b->resize_driven_view) {
+        bool live_window_size = b->resize_driven_view;
+#if defined(__APPLE__)
+        // Retina: SDL_GetWindowSize counts points, the renderer draws pixels.
+        // Here its output size follows the live window, so use that.
+        live_window_size = false;
+#endif
+        if (live_window_size) {
             SDL_GetWindowSize(b->window, &drawable_w, &drawable_h);
         } else if (SDL_GetRendererOutputSize(
                        b->renderer, &drawable_w, &drawable_h) != 0) {
