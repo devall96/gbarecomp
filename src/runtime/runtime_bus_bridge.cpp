@@ -123,6 +123,7 @@ template<class Work> static auto profile_device(unsigned phase, Work work) {
 #define GBA_DEVICE_PHASE(index, expression) (expression)
 #endif
 static unsigned long long g_runtime_yielded_vblank_start = 0;
+static unsigned long long g_runtime_frames_presented = 0;
 static bool g_session_execution = false;
 static const void* g_session_private_memory_owner = nullptr;
 static std::uint64_t g_session_private_memory_deadline = 0;
@@ -1228,6 +1229,7 @@ extern "C" bool runtime_should_yield(void) {
             // quit. With no hook (headless/TCP), keep the original unwind path.
             if (g_frame_present_hook) {
                 g_in_frame_present_hook = true;
+                ++g_runtime_frames_presented;
                 bool quit = g_frame_present_hook();
                 g_in_frame_present_hook = false;
                 if (quit) {
@@ -1337,13 +1339,14 @@ extern "C" bool runtime_should_yield(void) {
 
 // The bridge's frame boundary. Interpreted code has no generated prologue, so a
 // bridged scene that never runs a native function would show no frame and take no
-// input. Returns 1 when a window is there to present to and to be closed from.
-extern "C" int runtime_bridge_present(void) {
-    if (!g_frame_present_hook || g_session_execution || g_irq_nest_depth != 0u)
-        return 0;
-    if (g_runtime_vblank_starts != g_runtime_yielded_vblank_start)
+// input. Returns how many frames the window has been given since the start: while
+// that number grows, the player sees the game and can close it. It stands still
+// without a window, and in the modes runtime_should_yield() doesn't present in.
+extern "C" unsigned long long runtime_bridge_present(void) {
+    if (g_frame_present_hook && !g_session_execution && g_irq_nest_depth == 0u &&
+        g_runtime_vblank_starts != g_runtime_yielded_vblank_start)
         (void)runtime_should_yield();  // quit and state loads: the bridge checks both
-    return 1;
+    return g_runtime_frames_presented;
 }
 
 namespace gbarecomp {

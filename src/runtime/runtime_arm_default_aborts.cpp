@@ -656,7 +656,7 @@ extern "C" uint32_t g_irq_nest_depth;
 extern "C" uint32_t g_irq_iret_depth;
 extern "C" unsigned long long g_runtime_irq_entries;
 extern "C" int runtime_frame_quit_requested();  // runtime_bus_bridge.cpp
-extern "C" int runtime_bridge_present();        // runtime_bus_bridge.cpp
+extern "C" unsigned long long runtime_bridge_present();  // runtime_bus_bridge.cpp
 
 // runtime_bridge_interpret — the interpret-the-missed-subtree core, factored out
 // of runtime_dispatch_miss so the P6 sljit differential gate can reuse it as its
@@ -783,6 +783,8 @@ extern "C" int runtime_bridge_interpret(uint32_t entry_pc, bool entry_thumb,
     std::vector<std::uint32_t> call_nest;
     g_bridge_max_call_depth = 0;
     std::uint64_t iters = 0;       // since the last wake from HALT (default cap)
+    unsigned long long frames_presented = 0;       // see runtime_bridge_present
+    unsigned long long frames_presented_mark = 0;  // the same when iters last restarted
     bool cap_reported = false;
     bool was_halted = false;
     std::uint64_t bridged_insns = 0;
@@ -847,8 +849,10 @@ extern "C" int runtime_bridge_interpret(uint32_t entry_pc, bool entry_thumb,
         const bool was_thumb = cpu.thumb;
         const std::uint32_t old_mode = cpu.cpsr.mode;
         g_cpu.R[15] = pc;  // store_interp already set this; explicit for clarity
-        const bool windowed =
-            max_instrs == 0u && !irq_cont && runtime_bridge_present() != 0;
+        if (max_instrs == 0u && !irq_cont) {
+            frames_presented = runtime_bridge_present();
+            if (iters == 0u) frames_presented_mark = frames_presented;
+        }
         // The host asked to quit from inside this subtree (window closed during a
         // scene the bridge is running). Native frames unwind to the runner on
         // their next runtime_should_yield(); hand the guest over at this
@@ -937,6 +941,15 @@ extern "C" int runtime_bridge_interpret(uint32_t entry_pc, bool entry_thumb,
                 hist.note('I', pc, g_cpu.R[15], bridged_insns);
             }
             gbarecomp::load_arm_cpu_into_interp(g_cpu, cpu);
+        }
+
+        // A state was loaded during that tick. Leave before the checks below take
+        // the loaded PC for a branch or return of this subtree: at stop_pc they
+        // would put this bridge's call stack over the loaded one.
+        if (max_instrs == 0u && !irq_cont && g_runtime_state_epoch != start_epoch) {
+            g_interp_insns += bridged_insns;
+            bus->set_bios_access_enabled(g_cpu.R[15] < 0x00004000u);
+            return 1;
         }
 
         // Call-nesting pre-flight update (see the call_nest declaration above).
@@ -1059,10 +1072,12 @@ extern "C" int runtime_bridge_interpret(uint32_t entry_pc, bool entry_thumb,
                 }
             }
             runtime_trace_dump_recent(96);
-            // With a window the player still sees frames and has the menu, so a
-            // long scene goes on, and a real hang can be left without losing the
-            // session: report it once instead of ending the program.
-            if (windowed) {
+            // While frames reach the window the player sees the game and has the
+            // menu, so a long scene goes on, and a real hang can be left without
+            // losing the session: report it once instead of ending the program.
+            // No frame since the count began (no window, or a hang in SVC, IRQ or
+            // Undefined mode) means nothing else can end it: abort.
+            if (frames_presented != frames_presented_mark) {
                 iters = 0;
                 if (!cap_reported) {
                     cap_reported = true;
