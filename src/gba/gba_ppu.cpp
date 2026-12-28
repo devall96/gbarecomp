@@ -46,6 +46,7 @@ extern "C" int (*g_ws_window_x_provider)(int, int, int*) = nullptr;
 extern "C" int (*g_ws_ui_pixel_provider)(int, int, std::uint16_t*) = nullptr;
 extern "C" int g_ws_affine_filter_enabled = 0;
 extern "C" int (*g_ws_affine_filter_provider)(int, int) = nullptr;
+extern "C" int (*g_ws_affine_map_provider)(int, int, int, int, WsAffineMap*) = nullptr;
 extern "C" int g_ws_authored_margin_layers = 0;
 extern "C" int g_ws_native_view_left = -1;
 
@@ -2177,8 +2178,20 @@ void render_scanline_wide_impl(uint8_t* rgb, int y, uint16_t dispcnt,
             g_ws_affine_filter_provider &&
             g_ws_affine_filter_provider(
                 static_cast<int>(layer), static_cast<int>(y));
+        WsAffineMap world;
+        const bool has_world = wrap && out_w > kVanW && g_ws_affine_map_provider &&
+            g_ws_affine_map_provider(static_cast<int>(layer), static_cast<int>(y),
+                (xt + static_cast<int32_t>(ox + kVanW / 2u) * pa) >> 8,
+                (yt + static_cast<int32_t>(ox + kVanW / 2u) * pc) >> 8, &world) &&
+            world.tiles && world.width > 0 && world.height > 0;
+        const auto repeat = [](int value, int count) {
+            const int rest = value % count;
+            return rest < 0 ? rest + count : rest;
+        };
+        bool in_margin = false;
         auto sample_color = [&](int32_t tex_x, int32_t tex_y,
                                 uint16_t* out_color) -> bool {
+            const int32_t world_x = tex_x, world_y = tex_y;
             if (wrap) {
                 tex_x &= (bg_pixels - 1);
                 tex_y &= (bg_pixels - 1);
@@ -2189,7 +2202,10 @@ void render_scanline_wide_impl(uint8_t* rgb, int y, uint16_t dispcnt,
             const uint32_t map_off =
                 screen_base + (tex_y >> 3) * bg_tiles + (tex_x >> 3);
             if (map_off >= 96u * 1024u) return false;
-            const uint8_t tile_index = vram[map_off];
+            const uint8_t tile_index = has_world && in_margin
+                ? world.tiles[repeat((world_y + world.origin_y) >> 3, world.height) * world.width +
+                              repeat((world_x + world.origin_x) >> 3, world.width)]
+                : vram[map_off];
             const uint32_t tile_addr =
                 char_base + tile_index * 64u +
                 (tex_y & 7) * 8 + (tex_x & 7);
@@ -2200,6 +2216,8 @@ void render_scanline_wide_impl(uint8_t* rgb, int y, uint16_t dispcnt,
             return true;
         };
         for (uint32_t x = 0; x < out_w; ++x) {
+            const int hardware_x = static_cast<int>(x) - static_cast<int>(ox);
+            in_margin = hardware_x < 0 || hardware_x >= static_cast<int>(kVanW);
             const int32_t sample_x = xt;
             const int32_t sample_y = yt;
             xt += pa;

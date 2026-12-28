@@ -365,6 +365,23 @@ extern "C" int (*g_ws_ui_pixel_provider)(int x, int y, std::uint16_t* color);
 // authorize only known-safe layers and scenes.
 extern "C" int g_ws_affine_filter_enabled;
 extern "C" int (*g_ws_affine_filter_provider)(int bg, int screen_y);
+// Optional true map behind a wrapping (ring) affine background, for the added
+// margins of the expanded renderer. Games stream only the tiles their own view
+// needs into such a ring, so farther out it still holds tiles of other places.
+// Called once per scanline and layer. Return nonzero to read margin tiles from
+// `tiles` (width x height tile numbers, repeating in both directions); texel
+// (x, y) of the unwrapped transform is map texel (x + origin_x, y + origin_y).
+// center_x/center_y is the texel this scanline shows in the original column 120:
+// a game may have wrapped its reference point itself, differently per line.
+// The original 240 columns, the character data and guest state never change.
+// The internal-resolution surface (HighResolutionAffineProvider) ignores this.
+struct WsAffineMap {
+    const std::uint8_t* tiles = nullptr;
+    int width = 0, height = 0;        // in tiles
+    int origin_x = 0, origin_y = 0;   // in texels
+};
+extern "C" int (*g_ws_affine_map_provider)(int bg, int screen_y,
+                                               int center_x, int center_y, WsAffineMap* out);
 // Per-game policy for self-sufficient authored margin providers. Off keeps the
 // established fail-closed window/savestate behavior. On lets provider-sourced
 // regular BG margins continue independently beside native HUD/dialog windows.
