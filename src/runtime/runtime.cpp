@@ -2142,6 +2142,7 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
                               (se && se[0] && se[0] != '0'));
     }
     bus.set_rom(rom.data(), rom.size());
+    bus.io().set_irq_hold_back(opts.irq_first, opts.irq_held);
     if (opts.audio_direct_source) {
         bus.audio().set_external_source(opts.audio_direct_source);
         // [audio].shadow is the game's default for its native mixer too; the

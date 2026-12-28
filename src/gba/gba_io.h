@@ -122,6 +122,14 @@ public:
     // BIOS writes 0x00 to HALTCNT. The fetch loop checks this and
     // skips instruction execution until an enabled interrupt wakes it.
     bool halted() const { return halted_; }
+    // For a game whose interrupt handler acknowledges every pending interrupt
+    // but serves only one: once it reads IE/IF (32 bits) with `first` enabled
+    // and pending, `held` stays hidden and pending while `first` is served, or
+    // to the end of the scanline at most, and is served next.
+    void set_irq_hold_back(uint16_t first, uint16_t held) {
+        irq_first_ = first;
+        irq_held_ = held;
+    }
     void clear_halt() { halted_ = false; }
 
     // HALT wakes when IE and IF overlap, even when IRQ entry is masked.
@@ -267,6 +275,8 @@ private:
     std::array<uint8_t, kIoSize> io_{};
 
     bool halted_ = false;
+    uint16_t irq_first_ = 0, irq_held_ = 0;  // configuration, not machine state
+    int irq_hold_line_ = -1;                  // never outlives its scanline
     // Host-side KEYINPUT sources (not guest-visible state; never serialized —
     // the composed register value in io_ is what savestates capture).
     uint16_t host_keyinput_ = 0x03FFu;

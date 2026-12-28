@@ -432,6 +432,10 @@ struct RunOptions {
     // gba::ExternalDirectSource). It drives the in-game Enhanced audio
     // toggle; null keeps the hardware mix (and MP2K's shadow when present).
     gba::ExternalDirectSource* audio_direct_source = nullptr;
+
+    // GbaIo::set_irq_hold_back(first, held); 0 leaves interrupts as on the console.
+    unsigned short irq_first = 0;
+    unsigned short irq_held = 0;
     // Game modules (docs/GAME_MODULES.md): called once the ROM and BIOS are
     // resolved and verified, before anything runs, with their paths and
     // lower-case SHA-1s. The game loads (building first, if needed) its

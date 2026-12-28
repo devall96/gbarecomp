@@ -598,6 +598,9 @@ void GbaIo::set_synthesized_keyinput(uint16_t keys) {
 bool GbaIo::irq_pending() const {
     uint16_t ie_v = load_u16(&io_[IoReg::IE]);
     uint16_t if_v = load_u16(&io_[IoReg::IF]);
+    // set_irq_hold_back: the handler masks `first` in IE until it has served it.
+    if (irq_hold_line_ >= 0 && ppu_ && ppu_->vcount() == irq_hold_line_ && !(ie_v & irq_first_))
+        if_v &= static_cast<uint16_t>(~irq_held_);
     if ((ie_v & if_v) == 0) return false;
     // IME is a 16-bit register; only bit 0 is meaningful.
     return (load_u16(&io_[IoReg::IME]) & 0x0001u) != 0;
@@ -697,6 +700,10 @@ uint32_t GbaIo::read32(uint32_t off) {
     // values instead of stale backing-array bytes.
     uint32_t lo = read16(off);
     uint32_t hi = read16(off + 2);
+    if (off == IoReg::IE && ppu_ && (lo & hi & irq_first_)) {
+        irq_hold_line_ = ppu_->vcount();
+        hi &= ~uint32_t{irq_held_};
+    }
     return lo | (hi << 16);
 }
 
