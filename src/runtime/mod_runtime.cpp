@@ -859,17 +859,11 @@ Validation validate(Runtime& runtime) {
         (void)versions;
         const Package* package = selected_package(runtime, id);
         if (!package) continue;
+        // One launcher can hold several games, and they share these choices.
+        // What is switched on for another game has no part in this one.
+        if (!target_matches(*package, runtime)) continue;
         for (const Feature& feature : package->features) {
             if (!feature_enabled(runtime, *package, feature)) continue;
-            if (!target_matches(*package, runtime)) {
-                result.ok = false;
-                result.diagnostics.push_back({
-                    package->id, feature.id, {}, {},
-                    "target:" + runtime.game_id,
-                    "This feature does not support the selected stock ROM."
-                });
-                continue;
-            }
             for (const std::string& plugin_id : feature.plugins) {
                 const auto registered = registered_plugins().find(plugin_id);
                 if (registered == registered_plugins().end() ||

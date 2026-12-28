@@ -898,6 +898,16 @@ int main() {
     if (iwram32(0x0300155Cu) != 99999999u ||
         iwram[0x1576 + 7 * 0x68] != 0x0F || iwram[0x1576 + 8 * 0x68] != 0)
         return fail("multiple committed cheats did not all run");
+    // Another game with the same mod choices starts, without these cheats, and
+    // they are still on when the first game comes back.
+    if (!gbarecomp::mod_runtime_initialize(mods, "other-game", sha1, &error) ||
+        !gbarecomp::mod_runtime_commit(rom_path, &error) ||
+        gbarecomp::mod_runtime_committed_cheat_count() != 0)
+        return fail("another game's cheats blocked or reached this one: " + error);
+    if (!gbarecomp::mod_runtime_initialize(mods, "test-game", sha1, &error) ||
+        !gbarecomp::mod_runtime_commit(rom_path, &error) ||
+        gbarecomp::mod_runtime_committed_cheat_count() != 2)
+        return fail("cheats were lost after another game ran: " + error);
     // A wrong-target initialize leaves nothing committed.
     if (gbarecomp::mod_runtime_initialize(mods, "test-game", "nope", &error) ||
         gbarecomp::mod_runtime_committed_cheat_count() != 0)
