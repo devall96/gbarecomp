@@ -15,8 +15,10 @@ static void check(bool yes, const char* what) {
 }
 static gbarecomp::HostWindow* resize_window = nullptr;   // a click then changes its scale, as the menu's row does
 static int resize_by = 0;
-static int run_action(void*, const RecompRuntimeUiItem*) {
+static char last_action = 0;   // the key of the row that was used last
+static int run_action(void*, const RecompRuntimeUiItem* item) {
     ++actions;
+    last_action = item && item->key ? item->key[0] : 0;
     if (resize_window) resize_window->adjust_scale(resize_by);
     return 0;
 }
@@ -179,11 +181,24 @@ int main(int, char**) {
             check(recomp_runtime_ui_is_open(ui) && actions == 0, "L3 opens the menu, A presses from the game do nothing in it");
             press(SDL_CONTROLLER_BUTTON_A);
             check(actions == 1, "A in the menu counts");
+            // The mouse rests on a row, as it easily does in fullscreen: the
+            // D-pad must still get away from that row, both ways.
+            point_at_row(); press(SDL_CONTROLLER_BUTTON_A);
+            const char resting = last_action;
+            press(SDL_CONTROLLER_BUTTON_DPAD_DOWN); frames(10); press(SDL_CONTROLLER_BUTTON_A);
+            check(resting && last_action == resting + 1, "D-pad down leaves the row under a resting mouse");
+            press(SDL_CONTROLLER_BUTTON_DPAD_UP); press(SDL_CONTROLLER_BUTTON_DPAD_UP);
+            frames(10); press(SDL_CONTROLLER_BUTTON_A);
+            check(last_action == resting - 1, "D-pad up passes the row under a resting mouse");
+            point_away(); point_at_row(); press(SDL_CONTROLLER_BUTTON_A);
+            check(last_action == resting, "a mouse that is moved still chooses a row");
+            point_away();
             press(SDL_CONTROLLER_BUTTON_LEFTSTICK);
             check(!recomp_runtime_ui_is_open(ui), "L3 closes the menu");
+            actions = 0;
             set(SDL_CONTROLLER_BUTTON_A, 1); press(SDL_CONTROLLER_BUTTON_LEFTSTICK); frames(20);
             set(SDL_CONTROLLER_BUTTON_A, 0); frames(20);
-            check(recomp_runtime_ui_is_open(ui) && actions == 1, "A held while the menu opens does nothing in it");
+            check(recomp_runtime_ui_is_open(ui) && actions == 0, "A held while the menu opens does nothing in it");
             SDL_JoystickClose(pad);
         }
 #endif
