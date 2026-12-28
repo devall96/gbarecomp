@@ -94,6 +94,19 @@ int main(int argc,char** argv) {
                   "every default controller button reaches its GBA input");
             button(defaults[i], 0);
         }
+        // The left stick walks in one clear direction (stick_dpad.h).
+        const auto stick=[&](int x,int y) {
+            SDL_JoystickSetVirtualAxis(pad,SDL_CONTROLLER_AXIS_LEFTX,static_cast<Sint16>(x));
+            SDL_JoystickSetVirtualAxis(pad,SDL_CONTROLLER_AXIS_LEFTY,static_cast<Sint16>(y));
+            pump(); return static_cast<unsigned>(~pump().keyinput&0xF0u);
+        };
+        check(stick(32000,0)==0x10u,"stick right walks right");
+        check(stick(31000,-9000)==0x10u,"stick right and slightly up still only walks right");
+        check(stick(31000,9000)==0x10u,"stick right and slightly down still only walks right");
+        check(stick(23000,-23000)==0x50u,"stick diagonal walks diagonally");
+        check(stick(0,32000)==0x80u,"stick down walks down");
+        check(stick(-7500,0)==0,"stick springing back past its centre does nothing");
+        check(stick(0,0)==0,"stick at rest does nothing");
         RecompLauncherCGameInfo game{};launcher_profile_apply_gba(&game);
         gbarecomp::RunOptions shortcut_profile;
         shortcut_profile.expose_assist_tools = argc > 2 && std::atoi(argv[2]) != 0;

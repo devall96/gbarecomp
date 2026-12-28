@@ -2,6 +2,7 @@
 // host_window.cpp — SDL2-backed window. Stubs out when SDL2 isn't found.
 
 #include "host_window.h"
+#include "stick_dpad.h"
 #include "host_capture.h"
 #if defined(GBARECOMP_ENABLE_HQ2X)
 #include "hq2x_filter.h"
@@ -537,6 +538,14 @@ struct Backend {
     int lcd_grid_strength = 40;
     bool lcd_ghosting = false;
     bool pause_unfocused = true;
+    // Presentation in step with the display. `vsync` is the player's choice;
+    // it is applied while the game runs at its own speed (vsync_unlocked is
+    // fast-forward or --uncapped) on a display that is at least as fast.
+    bool vsync = true;
+    bool vsync_live = false;
+    bool vsync_unlocked = false;
+    bool vsync_stalled = false;         // blocked while out of sight; until focus returns
+    unsigned vsync_check = 0;
     bool fast_boot = true;
     std::vector<uint8_t> ghost_prev;  // previous presented RGB888 frame
     std::vector<uint8_t> ghost_mix;   // blended copy that is uploaded
@@ -552,6 +561,8 @@ struct Backend {
     int pad_axes[20] = {};
     int pad_axis_dirs[20] = {};
     int pad_deadzone = 6553;
+    unsigned pad_stick[2] = {};         // held stick direction per binding slot
+    bool stick_four_way = false;
 #endif
     HotkeyBind   hotkeys[HK_COUNT];     // [KeyMap] bindings
     SDL_Scancode assist_key[2] = {
@@ -582,6 +593,40 @@ struct Backend {
     // MC-WS-002: opt-in per-present timing/scanout ring (see above).
     PresentCadence cadence;
 };
+
+// Turns the renderer's VSync on or off to match the player's choice and what
+// the window is doing now. FramePacer stays the clock: the present only waits
+// for the next refresh, which a display at least as fast as the GBA always
+// reaches in time. A slower one (a TV at 30 or 50 Hz) would slow the game.
+void apply_vsync(Backend* b) {
+#if SDL_VERSION_ATLEAST(2, 0, 18) && !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+    if (!b->renderer || !b->window) return;
+    const auto on = [](const char* name) {
+        const char* value = std::getenv(name);
+        return value && *value && *value != '0';
+    };
+    int refresh = 0;
+    SDL_DisplayMode mode{};
+    const int display = SDL_GetWindowDisplayIndex(b->window);
+    if (display >= 0 && SDL_GetCurrentDisplayMode(display, &mode) == 0) refresh = mode.refresh_rate;
+    bool want = b->vsync && (refresh == 0 || refresh >= 59);
+    if (on("GBARECOMP_VSYNC")) want = true;
+    if (on("GBARECOMP_NO_VSYNC") || b->vsync_unlocked || b->vsync_stalled ||
+        (SDL_GetWindowFlags(b->window) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)))
+        want = false;
+    if (want == b->vsync_live) return;
+    if (SDL_RenderSetVSync(b->renderer, want ? 1 : 0) != 0) {
+        std::fprintf(stderr, "host_window: vsync unavailable: %s\n", SDL_GetError());
+        b->vsync = false;
+        return;
+    }
+    b->vsync_live = want;
+    if (!b->vsync_unlocked)
+        std::fprintf(stderr, "host_window: vsync %s (display %d Hz)\n", want ? "on" : "off", refresh);
+#else
+    (void)b;
+#endif
+}
 
 void destroy_ambient_textures(Backend* b) {
     if (!b) return;
@@ -2433,13 +2478,9 @@ bool HostWindow::open(int scale, int base_w, int base_h, const char* title,
         b->px_per_mm = ddpi / 25.4f;
     }
     // FramePacer is the sole emulation clock at the GBA's native 59.7275 Hz.
-    // Do not put a blocking monitor-VSync present in series with it by default:
-    // on a 165 Hz display that consumed a measured 4 ms median / 11 ms p95 of
-    // the frame budget, reducing a warm GBA workload to 47-49 FPS and forcing
-    // the audio bridge to stretch continuously. DWM still composites ordinary
-    // windowed presentation; users who prefer synchronized fullscreen output
-    // can opt in with GBARECOMP_VSYNC=1. GBARECOMP_NO_VSYNC remains the final
-    // override for existing launch scripts and A/B diagnostics.
+    // VSync is the player's setting (config.ini vsync, on by default) and is
+    // applied by apply_vsync() once the settings are loaded; GBARECOMP_VSYNC=1
+    // and GBARECOMP_NO_VSYNC=1 override it for scripts and diagnostics.
 #if defined(_WIN32)
 #if defined(GBARECOMP_GPU_HD_EXPERIMENT)
     const bool renderer_default_owned =
@@ -2513,6 +2554,7 @@ bool HostWindow::open(int scale, int base_w, int base_h, const char* title,
                          b->sharp_filter ? "sharp"
                          : b->linear_filter ? "linear" : "nearest");
             std::fflush(stderr);
+            b->vsync_live = (info.flags & SDL_RENDERER_PRESENTVSYNC) != 0;
         }
         log_display_mode(b->window, "open");
     }
@@ -3474,6 +3516,10 @@ void HostWindow::present(const uint8_t* rgb888, unsigned sampled_w, unsigned sam
         }
         gbarecomp::capture::on_frame(rgb.empty() ? nullptr : rgb.data(), ow, oh);
     }
+    if (++b->vsync_check % 60 == 0) apply_vsync(b);   // moved to another display, minimised
+    const bool vsync_watch = b->vsync_live &&
+        !(SDL_GetWindowFlags(b->window) & SDL_WINDOW_INPUT_FOCUS);
+    const Uint64 vsync_start = vsync_watch ? SDL_GetPerformanceCounter() : 0;
     // MC-WS-002: time the present itself (vsync blocks here — or doesn't)
     // and stamp the DWM refresh counter into the cadence ring.
     if (b->cadence.active()) {
@@ -3482,6 +3528,17 @@ void HostWindow::present(const uint8_t* rgb888, unsigned sampled_w, unsigned sam
         b->cadence.record(cad_qpc0, SDL_GetPerformanceCounter(), b->fullscreen);
     } else {
         SDL_RenderPresent(b->renderer);
+    }
+    // Some systems hold presents of a covered window for a long time. Nobody
+    // sees it tear, so go on without VSync until the window is used again.
+    if (vsync_watch && (SDL_GetPerformanceCounter() - vsync_start) * 1000 >
+                           SDL_GetPerformanceFrequency() * 40) {
+        b->vsync_stalled = true;
+        apply_vsync(b);
+    } else if (b->vsync_stalled &&
+               (SDL_GetWindowFlags(b->window) & SDL_WINDOW_INPUT_FOCUS)) {
+        b->vsync_stalled = false;
+        apply_vsync(b);
     }
 
     // FPS readout (DisplayPerf hotkey): presents/sec, refreshed twice a
@@ -3524,7 +3581,9 @@ void HostWindow::load_input_config(const char* dir,
         else if (SDL_strcasecmp(key, "ambient_bars") == 0) b->ambient_bars = std::atoi(val) != 0 ? 1 : 0;
         else if (SDL_strcasecmp(key, "pause_unfocused") == 0) b->pause_unfocused = std::atoi(val) != 0;
         else if (SDL_strcasecmp(key, "fast_boot") == 0) b->fast_boot = std::atoi(val) != 0;
+        else if (SDL_strcasecmp(key, "vsync") == 0) b->vsync = std::atoi(val) != 0;
     });
+    apply_vsync(b);
     const std::string keybinds_path=(std::filesystem::path(dir)/(keybinds_filename&&keybinds_filename[0]?keybinds_filename:"keybinds.ini")).string();
 #if defined(GBARECOMP_GBA_PAD_BINDS)
     b->input_config_dir=dir;load_controller_bindings(b);
@@ -3899,6 +3958,35 @@ void HostWindow::set_pause_unfocused(bool enabled) {
 
 bool HostWindow::pause_unfocused() const {
     return !open_ || !impl_ || static_cast<const Backend*>(impl_)->pause_unfocused;
+}
+
+void HostWindow::set_vsync(bool enabled) {
+    if (!open_ || !impl_) return;
+    auto* b = static_cast<Backend*>(impl_);
+    b->vsync = enabled;
+    save_launcher_keys(b->launcher_config_path, {{"vsync", enabled ? "1" : "0"}});
+    apply_vsync(b);
+}
+
+bool HostWindow::vsync() const {
+    return !open_ || !impl_ || static_cast<const Backend*>(impl_)->vsync;
+}
+
+void HostWindow::set_present_unlocked(bool unlocked) {
+    if (!open_ || !impl_) return;
+    auto* b = static_cast<Backend*>(impl_);
+    if (b->vsync_unlocked == unlocked) return;
+    b->vsync_unlocked = unlocked;
+    apply_vsync(b);
+}
+
+void HostWindow::set_stick_four_way(bool enabled) {
+    if (!open_ || !impl_) return;
+#if defined(GBARECOMP_GBA_PAD_BINDS)
+    static_cast<Backend*>(impl_)->stick_four_way = enabled;
+#else
+    (void)enabled;
+#endif
 }
 
 void HostWindow::set_fast_boot(bool enabled) {
@@ -4551,10 +4639,28 @@ HostWindow::Events HostWindow::pump() {
 #if defined(GBARECOMP_GBA_PAD_BINDS)
         /* Older UI pins supply ten sources; newer pins append ten alternate
          * sources. Rebuild KEYINPUT from all held sources on every poll. */
+        // Four directions on one stick are read together (stick_dpad.h);
+        // any other axis binding is a plain press past the dead zone.
+        bool on_stick[20]={};
+        for(int slot=0;slot<2 && slot*10+9<kRuiGbaPadSpec.count;++slot) {
+            const int up=slot*10,down=up+1,left=up+2,right=up+3;
+            const int ax=b->pad_axes[right],ay=b->pad_axes[down];
+            const bool stick=ax>=0 && ay>=0 && ax!=ay && b->pad_axes[left]==ax && b->pad_axes[up]==ay &&
+                b->pad_axis_dirs[left]==-b->pad_axis_dirs[right] && b->pad_axis_dirs[up]==-b->pad_axis_dirs[down];
+            if(!stick) { b->pad_stick[slot]=0; continue; }
+            on_stick[up]=on_stick[down]=on_stick[left]=on_stick[right]=true;
+            const unsigned held=gbarecomp::stick_to_dpad(
+                SDL_GameControllerGetAxis(b->controller,(SDL_GameControllerAxis)ax)*b->pad_axis_dirs[right],
+                SDL_GameControllerGetAxis(b->controller,(SDL_GameControllerAxis)ay)*b->pad_axis_dirs[down],
+                b->pad_deadzone,b->pad_stick[slot],b->stick_four_way);
+            b->pad_stick[slot]=held;
+            const unsigned bits[4]={gbarecomp::kStickUp,gbarecomp::kStickDown,gbarecomp::kStickLeft,gbarecomp::kStickRight};
+            for(int d=0;d<4;++d) if(held&bits[d]) pad_down|=static_cast<uint16_t>(1u<<kRuiGbaKeyBits[d]);
+        }
         for(int i=0;i<kRuiGbaPadSpec.count && i<20;++i) {
             bool pressed=b->pad_buttons[i]>=0 && SDL_GameControllerGetButton(
                 b->controller,(SDL_GameControllerButton)b->pad_buttons[i]);
-            if(b->pad_axes[i]>=0) {
+            if(b->pad_axes[i]>=0 && !on_stick[i]) {
                 const int value=SDL_GameControllerGetAxis(b->controller,(SDL_GameControllerAxis)b->pad_axes[i]);
                 pressed|=b->pad_axis_dirs[i]>0?value>=b->pad_deadzone:value<=-b->pad_deadzone;
             }
@@ -4814,6 +4920,10 @@ void HostWindow::set_ambient_bars_default(bool) {}
 bool HostWindow::lcd_ghosting() const { return false; }
 void HostWindow::set_pause_unfocused(bool) {}
 bool HostWindow::pause_unfocused() const { return false; }
+void HostWindow::set_vsync(bool) {}
+bool HostWindow::vsync() const { return false; }
+void HostWindow::set_present_unlocked(bool) {}
+void HostWindow::set_stick_four_way(bool) {}
 void HostWindow::set_fast_boot(bool) {}
 bool HostWindow::fast_boot() const { return true; }
 bool host_launcher_flag(const char*, const char*, const char*, bool fallback) { return fallback; }

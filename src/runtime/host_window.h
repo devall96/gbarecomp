@@ -147,6 +147,14 @@ public:
     // Pause the game while the window does not have focus (default on).
     void set_pause_unfocused(bool enabled);
     bool pause_unfocused() const;
+    // VSync (default on): each picture waits for the display, so it doesn't
+    // tear. The choice is remembered. Off by itself while presents are
+    // unlocked (fast-forward, --uncapped) and on a display slower than the game.
+    void set_vsync(bool enabled);
+    bool vsync() const;
+    void set_present_unlocked(bool unlocked);
+    // The game walks in four directions only (RunOptions::stick_four_way).
+    void set_stick_four_way(bool enabled);
     // Fast boot (games that offer it via RunOptions::fast_boot_frames): the
     // choice applies at the next launch, read before the window opens with
     // host_launcher_flag().

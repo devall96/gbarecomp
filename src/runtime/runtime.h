@@ -189,6 +189,9 @@ struct RunOptions {
     // Decoding never extracts files or replaces the player's selected path.
     bool enable_rom_archives = false;
     bool assist_tools_enabled_by_default = true;
+    // The game's characters walk in four directions, never diagonally: a
+    // thumbstick then gives one direction at a time.
+    bool stick_four_way = false;
     // Always-on diagnostic replay capture for interactive windowed sessions
     // (docs/DIAGNOSTIC_REPLAY.md). Players opt out with GBARECOMP_DIAGNOSTICS=0
     // or config.ini [Diagnostics] replay_capture=0; a title may default it off.
