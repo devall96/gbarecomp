@@ -277,6 +277,7 @@ private:
     bool halted_ = false;
     uint16_t irq_first_ = 0, irq_held_ = 0;  // configuration, not machine state
     int irq_hold_line_ = -1;                  // never outlives its scanline
+    uint64_t irq_hold_frame_ = 0;
     // Host-side KEYINPUT sources (not guest-visible state; never serialized —
     // the composed register value in io_ is what savestates capture).
     uint16_t host_keyinput_ = 0x03FFu;

@@ -908,6 +908,13 @@ int main() {
         !gbarecomp::mod_runtime_commit(rom_path, &error) ||
         gbarecomp::mod_runtime_committed_cheat_count() != 2)
         return fail("cheats were lost after another game ran: " + error);
+    // The right game in another revision is still told, not passed over.
+    if (!gbarecomp::mod_runtime_initialize(mods, "test-game", std::string(40, 'a'), &error) ||
+        gbarecomp::mod_runtime_commit({}, &error))
+        return fail("a mod for another revision of this game was passed over silently");
+    if (!gbarecomp::mod_runtime_initialize(mods, "test-game", sha1, &error) ||
+        !gbarecomp::mod_runtime_commit(rom_path, &error))
+        return fail("could not return to the supported revision: " + error);
     // A wrong-target initialize leaves nothing committed.
     if (gbarecomp::mod_runtime_initialize(mods, "test-game", "nope", &error) ||
         gbarecomp::mod_runtime_committed_cheat_count() != 0)

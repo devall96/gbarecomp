@@ -49,7 +49,11 @@ inline unsigned stick_to_dpad(int x, int y, int deadzone, unsigned held,
         if (kSector[sector] == held && off(sector) <= half(sector) + kHold) return held;
         if (off(sector) - half(sector) < off(best) - half(best)) best = sector;
     }
-    return kSector[best];
+    // Springing back past the centre is not a push the other way.
+    const unsigned turned = kSector[best];
+    const unsigned opposite = ((held & 5u) << 1) | ((held & 10u) >> 1);
+    if ((turned & opposite) && distance < push) return 0;
+    return turned;
 }
 
 }  // namespace gbarecomp

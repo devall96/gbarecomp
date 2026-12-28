@@ -136,6 +136,7 @@ int GbaIo::cosim_dump(char* out, int cap) const {
 }
 
 void GbaIo::deserialize(gbarecomp::debug::SnapshotReader& r) {
+    irq_hold_line_ = -1;
     r.bytes(io_.data(), io_.size());
     halted_         = r.boolean();
     unmapped_count_ = static_cast<std::size_t>(r.u64());
@@ -599,7 +600,8 @@ bool GbaIo::irq_pending() const {
     uint16_t ie_v = load_u16(&io_[IoReg::IE]);
     uint16_t if_v = load_u16(&io_[IoReg::IF]);
     // set_irq_hold_back: the handler masks `first` in IE until it has served it.
-    if (irq_hold_line_ >= 0 && ppu_ && ppu_->vcount() == irq_hold_line_ && !(ie_v & irq_first_))
+    if (irq_hold_line_ >= 0 && ppu_ && ppu_->vcount() == irq_hold_line_ &&
+        ppu_->frame_count() == irq_hold_frame_ && !(ie_v & irq_first_))
         if_v &= static_cast<uint16_t>(~irq_held_);
     if ((ie_v & if_v) == 0) return false;
     // IME is a 16-bit register; only bit 0 is meaningful.
@@ -702,6 +704,7 @@ uint32_t GbaIo::read32(uint32_t off) {
     uint32_t hi = read16(off + 2);
     if (off == IoReg::IE && ppu_ && (lo & hi & irq_first_)) {
         irq_hold_line_ = ppu_->vcount();
+        irq_hold_frame_ = ppu_->frame_count();
         hi &= ~uint32_t{irq_held_};
     }
     return lo | (hi << 16);

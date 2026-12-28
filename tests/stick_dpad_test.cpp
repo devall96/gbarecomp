@@ -46,6 +46,8 @@ int main() {
     check(at(90, 1, kStickRight) == kStickUp && at(180, 1, kStickRight) == kStickLeft,
           "a real change of direction is taken at once");
     check(at(0, 0.1, kStickRight) == 0, "letting go stops");
+    check(stick_to_dpad(-9000, 0, 6553, kStickRight) == 0 && stick_to_dpad(9000, 0, 6553, kStickRight) == kStickRight,
+          "springing back past the centre gives no step the other way");
     // Every angle gives something, and never two opposite directions.
     for (int d = 0; d < 360; ++d) for (unsigned h : {0u, 1u, 5u, 4u, 6u, 2u, 10u, 8u, 9u}) {
         const unsigned v = at(d, 1, h);
