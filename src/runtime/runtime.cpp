@@ -274,6 +274,7 @@ struct Args {
 #define GBARECOMP_UI_KEY_LCD_GHOSTING "graphics.lcd_ghosting"
 #define GBARECOMP_UI_KEY_SIDE_BARS "graphics.side_bars"
 #define GBARECOMP_UI_KEY_PAUSE_UNFOCUSED "system.pause_unfocused"
+#define GBARECOMP_UI_KEY_VSYNC "display.vsync"
 #define GBARECOMP_UI_KEY_FAST_BOOT "system.fast_boot"
 
 struct RuntimeUiContext {
@@ -320,6 +321,7 @@ int runtime_ui_get(void* opaque, const RecompRuntimeUiItem* item, int* out) {
     else if (std::strcmp(item->key, GBARECOMP_UI_KEY_LCD_GHOSTING) == 0) *out = c->window->lcd_ghosting();
     else if (std::strcmp(item->key, GBARECOMP_UI_KEY_SIDE_BARS) == 0) *out = c->window->ambient_bars() ? 1 : 0;
     else if (std::strcmp(item->key, GBARECOMP_UI_KEY_PAUSE_UNFOCUSED) == 0) *out = c->window->pause_unfocused();
+    else if (std::strcmp(item->key, GBARECOMP_UI_KEY_VSYNC) == 0) *out = c->window->vsync();
     else if (std::strcmp(item->key, GBARECOMP_UI_KEY_FAST_BOOT) == 0) *out = c->window->fast_boot();
     else if (std::strcmp(item->key, RECOMP_RUNTIME_UI_KEY_AUDIO) == 0) *out = c->window->audio_enabled();
     else if (std::strcmp(item->key, RECOMP_RUNTIME_UI_KEY_VOLUME) == 0) *out = c->window->volume();
@@ -385,6 +387,8 @@ int runtime_ui_set(void* opaque, const RecompRuntimeUiItem* item, int value) {
         c->window->set_ambient_bars(value != 0);
     else if (std::strcmp(item->key, GBARECOMP_UI_KEY_PAUSE_UNFOCUSED) == 0)
         c->window->set_pause_unfocused(value != 0);
+    else if (std::strcmp(item->key, GBARECOMP_UI_KEY_VSYNC) == 0)
+        c->window->set_vsync(value != 0);
     else if (std::strcmp(item->key, GBARECOMP_UI_KEY_FAST_BOOT) == 0)
         c->window->set_fast_boot(value != 0);
     else if (std::strcmp(item->key, RECOMP_RUNTIME_UI_KEY_AUDIO) == 0)
@@ -3469,6 +3473,7 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
                                   opts.assist_fast_forward_multiplier_default,
                                   opts.launcher_config_filename,
                                   opts.launcher_keybinds_filename);
+            win.set_stick_four_way(opts.stick_four_way);
             win.configure_touch(opts.input_frame != nullptr,
                                 opts.touch_gesture_claims,
                                 opts.touch_pad_default, args.touch_emulation);
@@ -3689,6 +3694,15 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
         side_bars_item.choices = side_bar_choices;
         side_bars_item.choice_count = 2;
         runtime_ui_extras.push_back(side_bars_item);
+#if !defined(__ANDROID__) && !defined(__EMSCRIPTEN__)
+        RecompRuntimeUiItem vsync_item{};
+        vsync_item.key = GBARECOMP_UI_KEY_VSYNC;
+        vsync_item.section = "Display";
+        vsync_item.label = "VSync";
+        vsync_item.description = "Show each picture in step with your screen, so it doesn't tear. Off can feel a little quicker, but the picture may tear.";
+        vsync_item.type = RECOMP_RUNTIME_UI_BOOL;
+        runtime_ui_extras.push_back(vsync_item);
+#endif
         RecompRuntimeUiItem unfocused_item{};
         unfocused_item.key = GBARECOMP_UI_KEY_PAUSE_UNFOCUSED;
         unfocused_item.section = "System";
@@ -4361,6 +4375,7 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
                 boot_turbo_until = 0;
             }
         }
+        win.set_present_unlocked(fast_forward_active || args.uncapped);
         // System hotkeys (config.ini [KeyMap], rebindable in the launcher).
         if (ev.toggle_fullscreen) {
             // Toggle between windowed and the configured mode. A session
