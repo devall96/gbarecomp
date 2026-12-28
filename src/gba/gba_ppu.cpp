@@ -47,6 +47,7 @@ extern "C" int (*g_ws_ui_pixel_provider)(int, int, std::uint16_t*) = nullptr;
 extern "C" int g_ws_affine_filter_enabled = 0;
 extern "C" int (*g_ws_affine_filter_provider)(int, int) = nullptr;
 extern "C" int (*g_ws_affine_map_provider)(int, int, int, int, WsAffineMap*) = nullptr;
+extern "C" int g_ws_tilemap_first_column = 0;
 extern "C" int g_ws_authored_margin_layers = 0;
 extern "C" int g_ws_native_view_left = -1;
 
@@ -1926,7 +1927,7 @@ void render_scanline_wide_impl(uint8_t* rgb, int y, uint16_t dispcnt,
                                 if (map_off + 1u >= 96u * 1024u) continue;
                                 entry = load_u16_le(vram + map_off);
                                 if (g_ws_tilemap_provider &&
-                                    (sample_x < 0 || sample_x >= 240 || y < 0 || y >= 160)) {
+                                    (sample_x < g_ws_tilemap_first_column || sample_x >= 240 || y < 0 || y >= 160)) {
                                     uint16_t ext = 0;
                                     const int action = g_ws_tilemap_provider(static_cast<int>(layer), sample_x, y, &ext);
                                     if (action == kWsTilemapReplace) entry = ext;
@@ -1972,7 +1973,8 @@ void render_scanline_wide_impl(uint8_t* rgb, int y, uint16_t dispcnt,
         const bool span_row = native_row &&
             !(g_ws_bg_xy_provider && (g_ws_bg_xy_provider_layers & (1u << layer))) &&
             !(g_ws_bg_x_provider && (g_ws_bg_x_provider_layers & (1u << layer)));
-        const uint32_t span_begin = g_ws_tilemap_provider ? ox : 0u;
+        const uint32_t span_begin = g_ws_tilemap_provider
+            ? ox + static_cast<uint32_t>(g_ws_tilemap_first_column) : 0u;
         const uint32_t span_end = g_ws_tilemap_provider ? std::min(ox + kVanW, out_w) : out_w;
         if (span_row) {
             const uint32_t tex_y = (y + vofs) & (height_px - 1u);
@@ -2089,7 +2091,8 @@ void render_scanline_wide_impl(uint8_t* rgb, int y, uint16_t dispcnt,
             // the true off-screen world tile, use it; if it's armed but has no
             // data, leave the pixel transparent (no seam) rather than draw the
             // wrap. With no sidecar, keep vanilla wide behavior.
-            if (sample_hx < 0 || sample_hx >= 240 || sample_y < 0 || sample_y >= 160) {
+            if (sample_hx < (g_ws_tilemap_provider ? g_ws_tilemap_first_column : 0) ||
+                sample_hx >= 240 || sample_y < 0 || sample_y >= 160) {
                 if (g_ws_tilemap_provider) {
                     uint16_t ext = 0;
                     int action;
@@ -2098,7 +2101,7 @@ void render_scanline_wide_impl(uint8_t* rgb, int y, uint16_t dispcnt,
                             static_cast<int64_t>(sample_hx) + hofs) >> 3;
                         const uint64_t tile_y_tag = static_cast<uint64_t>(
                             static_cast<int64_t>(sample_y) + vofs) >> 3;
-                        const unsigned margin = (sample_hx < 0 ? 1u : sample_hx >= 240 ? 2u : 0u) |
+                        const unsigned margin = (sample_hx < g_ws_tilemap_first_column ? 1u : sample_hx >= 240 ? 2u : 0u) |
                             (sample_y < 0 ? 4u : sample_y >= 160 ? 8u : 0u);
                         if (read_only_wide_bg.tilemap_tile_invariant && tile_cached &&
                             tile_x_tag == cached_tile_x && tile_y_tag == cached_tile_y && margin == cached_margin) {

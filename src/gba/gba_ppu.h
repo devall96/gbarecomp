@@ -380,6 +380,12 @@ struct WsAffineMap {
     int width = 0, height = 0;        // in tiles
     int origin_x = 0, origin_y = 0;   // in texels
 };
+// First original column that is always drawn from the game's own tile ring; the
+// ones before it also ask g_ws_tilemap_provider, which may answer
+// kWsTilemapKeepWrapped. Zero leaves the original picture alone. For a game that
+// at times leaves a wrong tile column at its left edge: hardly noticed there, but
+// in a wide picture it stands in the middle.
+extern "C" int g_ws_tilemap_first_column;
 extern "C" int (*g_ws_affine_map_provider)(int bg, int screen_y,
                                                int center_x, int center_y, WsAffineMap* out);
 // Per-game policy for self-sufficient authored margin providers. Off keeps the

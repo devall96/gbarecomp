@@ -1528,6 +1528,7 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
     gba::g_ws_affine_filter_enabled = 0;
     gba::g_ws_affine_filter_provider = nullptr;
     gba::g_ws_affine_map_provider = nullptr;
+    gba::g_ws_tilemap_first_column = 0;
     gba::g_ws_authored_margin_layers = 0;
     gba::g_ws_pillarbox = 0;
     gba::g_ws_pillarbox_left = 0;
