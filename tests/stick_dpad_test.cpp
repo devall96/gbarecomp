@@ -46,6 +46,20 @@ int main() {
     check(at(90, 1, kStickRight) == kStickUp && at(180, 1, kStickRight) == kStickLeft,
           "a real change of direction is taken at once");
     check(at(0, 0.1, kStickRight) == 0, "letting go stops");
+    check(stick_to_dpad(-9000, 0, 6553, kStickRight) == 0 && stick_to_dpad(9000, 0, 6553, kStickRight) == kStickRight,
+          "springing back past the centre gives no step the other way");
+    // The same for every held direction, eight ways and four ways; a full push back still turns.
+    for (int d = 0; d < 360; d += 45) for (bool four_way : {false, true}) {
+        if (four_way && d % 90) continue;
+        const double a = d * 3.14159265358979323846 / 180.0;
+        const auto push = [&](double by, unsigned held) {
+            return stick_to_dpad(static_cast<int>(std::cos(a) * by * 32767),
+                                 static_cast<int>(-std::sin(a) * by * 32767), kDead, held, four_way);
+        };
+        const unsigned held = push(1, 0);
+        check(push(-0.27, held) == 0, "springing back past the centre: nothing, whatever was held");
+        check(push(-1, held) != 0 && push(-1, held) != held, "a full push the other way turns");
+    }
     // Every angle gives something, and never two opposite directions.
     for (int d = 0; d < 360; ++d) for (unsigned h : {0u, 1u, 5u, 4u, 6u, 2u, 10u, 8u, 9u}) {
         const unsigned v = at(d, 1, h);
