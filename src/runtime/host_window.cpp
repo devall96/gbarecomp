@@ -41,6 +41,7 @@
 #if defined(GBARECOMP_HAVE_SDL2)
 
 #include <SDL.h>
+#include "desktop_scale.h"
 #include "stereo_audio_stream.h"
 
 #if defined(GBARECOMP_RUNTIME_UI)
@@ -527,6 +528,12 @@ struct Backend {
     int base_h = 160;   // logical surface height (160; vertical expansion deferred)
     bool expanded_view = false;  // native games retain the historical SDL path
     bool resize_driven_view = false;
+    // The wide window of the resize-driven view (0: the game did not ask for it).
+    int  wide_w = 0;
+    bool window_is_wide = false;           // its present shape comes from fit_window_shape()
+    int  wide_set_w = 0, wide_set_h = 0;   // the size given last, and the height
+    int  wide_from_h = 0;                  // it was made from
+    int  windowed_x = 0, windowed_y = 0;   // where the window was before full screen
     bool freely_resizable_window = false;
     bool linear_filter = false;
     bool integer_scale = false;
@@ -578,6 +585,7 @@ struct Backend {
     bool         assist_rewind_was_down = false;
     Uint32       assist_rewind_repeat_at = 0;
     int          scale = 3;             // current integer window scale
+    bool         follow_desktop_scale = false;  // off for hidden windows
     int          fullscreen = 0;        // 0 windowed, 1 borderless, 2 exclusive
     int          volume = 100;          // 0..100 gain on pushed samples
     std::vector<int16_t> volume_buf;    // scratch for gain != 100
@@ -1864,7 +1872,21 @@ void render_host_layers(Backend* b) {
             recomp_runtime_ui_render_imgui(b->runtime_ui);
         }
         ImGui::Render();
+#if defined(__APPLE__)
+        // Retina: the menu is laid out in window points, two pixels each, and
+        // ImGui's SDL backend leaves scaling its vertices to the renderer.
+        // The host chrome (menu closed) is laid out in drawable pixels.
+        float ui_sx = 1.0f, ui_sy = 1.0f;
+        SDL_RenderGetScale(b->renderer, &ui_sx, &ui_sy);
+        const ImVec2 points = ImGui::GetIO().DisplayFramebufferScale;
+        const bool scale_menu = menu_open && ui_sx == 1.0f && ui_sy == 1.0f &&
+            points.x > 0.0f && points.y > 0.0f;
+        if (scale_menu) SDL_RenderSetScale(b->renderer, points.x, points.y);
+#endif
         ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), b->renderer);
+#if defined(__APPLE__)
+        if (scale_menu) SDL_RenderSetScale(b->renderer, ui_sx, ui_sy);
+#endif
     } else
 #endif
     {
@@ -1967,7 +1989,13 @@ PresentationLayout current_presentation_layout(Backend* b, int* out_w, int* out_
         // live client dimensions that selected its logical width, so the
         // texture and destination cannot disagree on backends whose renderer
         // output stays pinned to the original streaming target.
-        if (b->resize_driven_view) {
+        bool live_window_size = b->resize_driven_view;
+#if defined(__APPLE__)
+        // Retina: SDL_GetWindowSize counts points, the renderer draws pixels.
+        // Here its output size follows the live window, so use that.
+        live_window_size = false;
+#endif
+        if (live_window_size) {
             SDL_GetWindowSize(b->window, &drawable_w, &drawable_h);
         } else if (SDL_GetRendererOutputSize(
                        b->renderer, &drawable_w, &drawable_h) != 0) {
@@ -2273,6 +2301,81 @@ bool runtime_ui_event(Backend* b, const SDL_Event& e) {
 }
 #endif
 
+// ---- the wide window of the resize-driven view (adaptive_view_window_width) ----
+
+// The room a window has on its screen, without the panels and its own frame.
+SDL_Rect window_room(const Backend* b) {
+    int display = b->window ? SDL_GetWindowDisplayIndex(b->window) : 0;
+    if (display < 0) display = 0;
+    SDL_Rect room{0, 0, 0, 0};
+    if (gbarecomp::x11_desktop_scale() > 1.0f) {
+        // KWin gives the work area in other units here (desktop_scale.h).
+        if (SDL_GetDisplayBounds(display, &room) == 0)
+            room = {room.x + room.w / 20, room.y + room.h / 20, room.w * 9 / 10, room.h * 9 / 10};
+    } else if (SDL_GetDisplayUsableBounds(display, &room) != 0) {
+        SDL_GetDisplayBounds(display, &room);
+    }
+    int top = 0, left = 0, bottom = 0, right = 0;
+    if (b->window && SDL_GetWindowBordersSize(b->window, &top, &left, &bottom, &right) == 0)
+        room = {room.x + left, room.y + top, room.w - left - right, room.h - top - bottom};
+    return room;
+}
+
+// The wide window for a picture `height` tall, or the largest that fits the
+// screen: in whole steps of 160 lines when `height` is one, so every game pixel
+// stays equally large.
+SDL_Point wide_window_size(Backend* b, int height) {
+    const SDL_Rect room = window_room(b);
+    b->wide_from_h = height;
+    if (room.w > 0 && room.h > 0) {
+        const int fits = std::min(room.h, room.w * 160 / b->wide_w);
+        if (height > fits)
+            height = height % 160 == 0 && fits >= 160 ? fits / 160 * 160 : fits;
+    }
+    b->window_is_wide = true;
+    b->wide_set_h = std::max(height, 1);
+    b->wide_set_w = (b->wide_set_h * b->wide_w + 80) / 160;
+    return {b->wide_set_w, b->wide_set_h};
+}
+
+// The height the window scale setting stands for on this desktop.
+int wide_scaled_height(const Backend* b, int scale) {
+    return 160 * (b->follow_desktop_scale
+                      ? gbarecomp::x11_picture_scale(b->wide_w, 160, scale) : scale);
+}
+
+// Gives the window (not full screen) the shape of the view: wide while the
+// resize-driven view is on, 3:2 again at the same height when it goes off. A
+// maximized window, or one the player made wider than 3:2, stays as it is.
+void fit_window_shape(Backend* b, bool from_full_screen = false) {
+    if (!b->wide_w || b->resize_driven_view == b->window_is_wide) return;
+    if (SDL_GetWindowFlags(b->window) & SDL_WINDOW_MAXIMIZED) return;
+    int x = 0, y = 0, w = 0, h = 0;
+    SDL_GetWindowSize(b->window, &w, &h);
+    SDL_GetWindowPosition(b->window, &x, &y);
+    if (from_full_screen) {   // the frame is not back yet, and x and y are off by it
+        x = b->windowed_x;
+        y = b->windowed_y;
+    }
+    if (w <= 0 || h <= 0) return;
+    SDL_Point size{};
+    if (b->resize_driven_view) {
+        if (w * 2 > h * 3 + 3) return;   // a pixel of rounding is still 3:2
+        size = wide_window_size(b, h);
+    } else {
+        // Back to the height it came from, if it only shrank to fit the screen.
+        const int height = w == b->wide_set_w && h == b->wide_set_h ? b->wide_from_h : h;
+        size = {(height * 3 + 1) / 2, height};
+        b->window_is_wide = false;
+    }
+    // Around the same centre, on the screen.
+    const SDL_Rect room = window_room(b);
+    x = std::max(room.x, std::min(x + (w - size.x) / 2, room.x + room.w - size.x));
+    y = std::max(room.y, std::min(y + (h - size.y) / 2, room.y + room.h - size.y));
+    SDL_SetWindowSize(b->window, size.x, size.y);
+    SDL_SetWindowPosition(b->window, x, y);
+}
+
 }  // namespace
 
 HostWindow::HostWindow() = default;
@@ -2375,10 +2478,23 @@ bool HostWindow::open(int scale, int base_w, int base_h, const char* title,
         b->hotkeys[h] = parse_hotkey(kHotkeyDefaults[h]);
     // Linear vs nearest scaling is a texture-creation-time hint.
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, linear_filter ? "linear" : "nearest");
-    const int win_w = base_w * scale;
-    const int win_h = base_h * scale;
+    int win_w = base_w * scale;
+    int win_h = base_h * scale;
     const char* hidden_env = std::getenv("GBARECOMP_WINDOW_HIDDEN");
     const bool hidden_window = hidden_env && *hidden_env && *hidden_env != '0';
+    b->follow_desktop_scale = !hidden_window;
+#if !defined(__ANDROID__)
+    b->wide_w = adaptive_window_width_ > 240 ? adaptive_window_width_ : 0;
+#endif
+    if (b->wide_w && b->resize_driven_view) {
+        const SDL_Point size = wide_window_size(b, wide_scaled_height(b, scale));
+        win_w = size.x;
+        win_h = size.y;
+    } else if (b->follow_desktop_scale) {
+        const int shown = gbarecomp::x11_picture_scale(base_w, base_h, scale);
+        win_w = base_w * shown;
+        win_h = base_h * shown;
+    }
     Uint32 window_flags = (hidden_window ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN) |
         ((b->expanded_view || b->resize_driven_view ||
           b->freely_resizable_window)
@@ -3613,8 +3729,11 @@ void HostWindow::set_fullscreen(int mode) {
                 : mode == 1 ? SDL_WINDOW_FULLSCREEN_DESKTOP
                             : 0;
     if (mode == 2) apply_exclusive_mode(b);
+    if (!b->fullscreen) SDL_GetWindowPosition(b->window, &b->windowed_x, &b->windowed_y);
     if (SDL_SetWindowFullscreen(b->window, flag) == 0) {
         b->fullscreen = mode;
+        // The wide view may have been switched on or off in full screen.
+        if (mode == 0) fit_window_shape(b, true);
         // Record which panel/mode the cadence data now runs on.
         log_display_mode(b->window,
                          mode == 2 ? "fullscreen-exclusive"
@@ -3641,7 +3760,15 @@ void HostWindow::adjust_scale(int delta) {
     if (s > 8) s = 8;
     if (s == b->scale) return;
     b->scale = s;
-    SDL_SetWindowSize(b->window, b->base_w * s, b->base_h * s);
+    if (b->wide_w && b->resize_driven_view) {
+        const SDL_Point size = wide_window_size(b, wide_scaled_height(b, s));
+        SDL_SetWindowSize(b->window, size.x, size.y);
+        SDL_SetWindowPosition(b->window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+        return;
+    }
+    const int shown = b->follow_desktop_scale
+                          ? gbarecomp::x11_picture_scale(b->base_w, b->base_h, s) : s;
+    SDL_SetWindowSize(b->window, b->base_w * shown, b->base_h * shown);
     SDL_SetWindowPosition(b->window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 }
 
@@ -3917,6 +4044,7 @@ void HostWindow::set_resize_driven_view(bool enabled) {
         b->window,
         enabled || b->expanded_view || b->freely_resizable_window
             ? SDL_TRUE : SDL_FALSE);
+    if (!b->fullscreen) fit_window_shape(b);
 }
 
 #if defined(GBARECOMP_RUNTIME_UI)

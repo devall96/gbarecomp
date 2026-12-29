@@ -166,6 +166,10 @@ public:
     void set_audio_enabled(bool enabled);
     bool audio_enabled() const;
     void set_resize_driven_view(bool enabled);
+    // Before open(): the window's width in logical pixels at 160 lines while the
+    // resize-driven view is on (RunOptions::adaptive_view_window_width). 0: the
+    // view never changes the window.
+    void set_adaptive_window_width(int width) { adaptive_window_width_ = width; }
 #if defined(GBARECOMP_RUNTIME_UI)
     // Attach the capability-only shared model. HostWindow presents it through
     // Dear ImGui's SDL_Renderer2 backend over the existing game renderer.
@@ -318,6 +322,7 @@ private:
     bool open_ = false;
     void* impl_ = nullptr;  // backend-specific opaque
     int orientation_policy_ = 0;
+    int adaptive_window_width_ = 0;
     bool prefer_gpu_hd_ = false;
 };
 

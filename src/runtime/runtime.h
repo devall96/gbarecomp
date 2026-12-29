@@ -356,6 +356,10 @@ struct RunOptions {
     // "Adaptive"), e.g. "Off" / "Widescreen".
     const char* ui_native_view_label = nullptr;
     const char* ui_adaptive_view_label = nullptr;
+    // Opt-in: while the resize-driven view is on, the window (not full screen)
+    // is this many logical pixels wide at 160 lines, e.g. 284 for 16:9; with it
+    // off, 240. 0 leaves the window's shape to the player.
+    std::uint16_t adaptive_view_window_width = 0;
     // The row's own name and help (nullptr: "View mode" and recomp-ui's text).
     const char* ui_view_mode_row_label = nullptr;
     const char* ui_view_mode_row_description = nullptr;

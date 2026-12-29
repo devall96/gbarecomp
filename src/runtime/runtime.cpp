@@ -3450,6 +3450,7 @@ int run_game(int argc, char** argv, const RunOptions& opts) {
         );
 #endif
         host_set_audio_rate(args.audio_freq);
+        win.set_adaptive_window_width(opts.adaptive_view_window_width);
         if (!win.open(args.scale, ppu.render_width(), ppu.render_height(),
                       runtime_title,
                       args.screen.empty() ? nullptr : args.screen.c_str(),

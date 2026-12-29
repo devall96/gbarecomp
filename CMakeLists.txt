@@ -1622,6 +1622,11 @@ if(GBARECOMP_SDL2_OK AND EXISTS "${GBARECOMP_RUNTIME_UI_ROOT}/src/consoles/gba/g
         target_link_options(gba_display_contract_tests PRIVATE "-Wl,--wrap=SDL_RenderPresent")
         add_test(NAME gba_display_contract COMMAND gba_display_contract_tests
             "${CMAKE_CURRENT_BINARY_DIR}/display-contract-fixture")
+        add_executable(gba_adaptive_window_tests tests/host_input/adaptive_window_contract.cpp
+            tools/bios_smoke/dispatch_stub.cpp)
+        target_link_gbarecomp_runtime_stack(gba_adaptive_window_tests)
+        recomp_target_launcher_ui(gba_adaptive_window_tests CONSOLE gba)
+        add_test(NAME gba_adaptive_window COMMAND gba_adaptive_window_tests)
     endif()
 endif()
 
