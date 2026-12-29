@@ -40,6 +40,43 @@ int main(int argc,char** argv) {
               saved.find("Keep=1")!=std::string::npos,
               "saving launcher settings preserves explicit Sound preferences");
     }
+    // Settings that only the in-game menu writes survive a trip through the launcher.
+    { std::ofstream file(audio_config);file<<"[Launcher]\nvsync = 0\nvolume = 20\nambient_bars=1\n[KeyMap]\nA = X\n"; }
+    for (int round=0;round<2;++round) {
+        gbarecomp_seam::SeamConfig menu;
+        gbarecomp_seam::seam_config_load(audio_config.string(),&menu);
+        menu.volume=55;
+        gbarecomp_seam::seam_config_save(audio_config.string(),menu);
+        std::ifstream file(audio_config);std::string saved((std::istreambuf_iterator<char>(file)),{});
+        const auto count=[&](const char* text) {
+            int n=0; for (size_t at=saved.find(text);at!=std::string::npos;at=saved.find(text,at+1)) ++n; return n; };
+        check(count("vsync = 0\n")==1 && count("ambient_bars=1\n")==1 && count("A = X\n")==1,
+              "saving launcher settings keeps the in-game menu's own settings");
+        check(count("volume = ")==1 && count("volume = 55\n")==1 && count("[Launcher]")==1,
+              "saving launcher settings writes each of its own settings once");
+    }
+    // A file from before the stick was a default: the stick is added, buttons the
+    // player cleared stay cleared, and a stick used for something else is left alone.
+    const auto pad_file=[&](const char* name,const char* text) {
+        const std::string path=(std::filesystem::path(fixture_dir)/name).string();
+        { std::ofstream file(path);file<<text; }
+        rui_pad_binds_init(&kRuiGbaPadSpec,path.c_str());
+        std::ifstream file(path);std::string line,out="\n";
+        while (std::getline(file,line)) {
+            for (char c:line) if (c!=' '&&c!='\t'&&c!='\r') out+=c;
+            out+='\n';
+        }
+        return out;
+    };
+    const std::string cleared=pad_file("pad-cleared.ini","[mapping]\nl = none\nselect = none\nup_alt = none\ndown_alt = none\nleft_alt = none\nright_alt = none\n");
+    check(cleared.find("\nl=none\n")!=std::string::npos && cleared.find("\nselect=none\n")!=std::string::npos,
+          "an update keeps the buttons the player cleared");
+    check(cleared.find("\nup_alt=lefty-\n")!=std::string::npos && cleared.find("\nright_alt=leftx+\n")!=std::string::npos,
+          "an update adds the left stick to an older file");
+    const std::string taken=pad_file("pad-taken.ini","[mapping]\na_alt = leftx+\nup_alt = none\ndown_alt = none\nleft_alt = none\nright_alt = none\n");
+    check(taken.find("\na_alt=leftx+\n")!=std::string::npos && taken.find("\nright_alt=none\n")!=std::string::npos &&
+          taken.find("\nup_alt=none\n")!=std::string::npos,
+          "an update leaves a stick alone that already does something");
     { std::ofstream file(audio_config);file<<"[Sound]\nAudioFreq=0\n"; }
     gbarecomp_seam::SeamConfig fresh;
     gbarecomp_seam::seam_config_load(audio_config.string(),&fresh);

@@ -43,6 +43,7 @@
 #if defined(GBARECOMP_HAVE_SDL2)
 
 #include <SDL.h>
+#include "desktop_scale.h"
 #include "stereo_audio_stream.h"
 
 #if defined(GBARECOMP_RUNTIME_UI)
@@ -577,6 +578,7 @@ struct Backend {
     bool         assist_rewind_was_down = false;
     Uint32       assist_rewind_repeat_at = 0;
     int          scale = 3;             // current integer window scale
+    bool         follow_desktop_scale = false;  // off for hidden and capture windows
     int          fullscreen = 0;        // 0 windowed, 1 borderless, 2 exclusive
     int          preferred_w = 0;       // set_window_size: the windowed size
     int          preferred_h = 0;       // (0: the window scale decides)
@@ -2421,6 +2423,13 @@ bool HostWindow::open(int scale, int base_w, int base_h, const char* title,
         if (cw > 0 && ch > 0) { win_w = cw; win_h = ch; }
     }
     const bool hidden_window = capturing || (hidden_env && *hidden_env && *hidden_env != '0');
+    const char* qa_hidden = std::getenv("GBARECOMP_QA_HIDDEN");
+    b->follow_desktop_scale = !hidden_window && !(qa_hidden && qa_hidden[0] == '1');
+    if (b->follow_desktop_scale) {
+        const int shown = gbarecomp::x11_picture_scale(base_w, base_h, scale);
+        win_w = base_w * shown;
+        win_h = base_h * shown;
+    }
     Uint32 window_flags = (hidden_window ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN) |
         ((b->expanded_view || b->resize_driven_view ||
           b->freely_resizable_window)
@@ -2437,7 +2446,7 @@ bool HostWindow::open(int scale, int base_w, int base_h, const char* title,
     window_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP | SDL_WINDOW_BORDERLESS;
 #endif
     // Explicit unattended native-front-end override; owner handoffs omit it.
-    if (const char* hidden = std::getenv("GBARECOMP_QA_HIDDEN"); hidden && hidden[0] == '1')
+    if (qa_hidden && qa_hidden[0] == '1')
         window_flags = (window_flags & ~SDL_WINDOW_SHOWN) | SDL_WINDOW_HIDDEN;
 #if defined(__APPLE__)
     // Retina: draw at the panel's pixels, not points the compositor doubles
@@ -3740,7 +3749,9 @@ void HostWindow::adjust_scale(int delta) {
     if (s > 8) s = 8;
     if (s == b->scale) return;
     b->scale = s;
-    SDL_SetWindowSize(b->window, b->base_w * s, b->base_h * s);
+    const int shown = b->follow_desktop_scale
+                          ? gbarecomp::x11_picture_scale(b->base_w, b->base_h, s) : s;
+    SDL_SetWindowSize(b->window, b->base_w * shown, b->base_h * shown);
     SDL_SetWindowPosition(b->window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 }
 

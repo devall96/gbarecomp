@@ -499,25 +499,26 @@ inline void seam_config_save(const std::string& path, const SeamConfig& c) {
         }
     }
     // Strip the existing [Launcher] section body.
-    std::vector<std::string> kept;
+    std::vector<std::string> kept, section;
     bool in_section = false;
     for (const auto& l : lines) {
         size_t b = l.find_first_not_of(" \t");
         bool is_header = b != std::string::npos && l[b] == '[';
         if (is_header) in_section = l.compare(b, 10, "[Launcher]") == 0;
         if (is_header && in_section) continue;
-        if (in_section && !is_header) continue;
+        if (in_section) { if (b != std::string::npos) section.push_back(l); continue; }
         kept.push_back(l);
     }
     while (!kept.empty() && kept.back().empty()) kept.pop_back();
 
-    std::ofstream f(path, std::ios::trunc);
-    if (!f) {
+    std::ofstream file(path, std::ios::trunc);
+    if (!file) {
         std::fprintf(stderr,"[gbarecomp:launcher-profile] save path=\"%s\" written=0\n",path.c_str());return;
     }
-    for (const auto& l : kept) f << l << "\n";
-    if (!kept.empty()) f << "\n";
-    f << "[Launcher]\n";
+    for (const auto& l : kept) file << l << "\n";
+    if (!kept.empty()) file << "\n";
+    file << "[Launcher]\n";
+    std::ostringstream f;
     f << "scale = " << c.scale << "\n";
     f << "fullscreen = " << c.fullscreen << "\n";
     f << "linear_filter = " << c.linear_filter << "\n";
@@ -546,8 +547,17 @@ inline void seam_config_save(const std::string& path, const SeamConfig& c) {
     f << "assist_fast_pad = " << c.assist_fast_pad << "\n";
     f << "rom_patch_enabled = " << c.rom_patch_enabled << "\n";
     f << "rom_patch_path = " << c.rom_patch_path << "\n";
-    f.flush();
-    std::fprintf(stderr,"[gbarecomp:launcher-profile] save path=\"%s\" written=%d volume=%d fullscreen=%d\n",path.c_str(),f.good()?1:0,c.volume,c.fullscreen);
+    // The in-game menu keeps settings of its own here (vsync, ambient_bars, ...)
+    // that the launcher doesn't know: they stay as they are.
+    const std::string body = f.str();
+    for (const auto& l : section) {
+        const size_t b = l.find_first_not_of(" \t");
+        const std::string key = l.substr(b, l.find_first_of(" \t=", b) - b);
+        if (("\n" + body).find("\n" + key + " = ") == std::string::npos) file << l << "\n";
+    }
+    file << body;
+    file.flush();
+    std::fprintf(stderr,"[gbarecomp:launcher-profile] save path=\"%s\" written=%d volume=%d fullscreen=%d\n",path.c_str(),file.good()?1:0,c.volume,c.fullscreen);
 }
 
 // ---- config.ini [Solar] ------------------------------------------------------
