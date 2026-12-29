@@ -14,11 +14,14 @@ execute_process(
     ERROR_VARIABLE stderr)
 
 set(output "${stdout}\n${stderr}")
+# CMake wraps a message at 80 columns, and the wrap moves with the length of the
+# source path in it: compare the words, not the line breaks.
+string(REGEX REPLACE "[ \t\r\n]+" " " words "${output}")
 if(result EQUAL 0)
     message(FATAL_ERROR "stale cartridge monolith configured successfully")
 endif()
-if(NOT output MATCHES "stale monolithic" OR
-   NOT output MATCHES "no longer supported")
+if(NOT words MATCHES "stale monolithic" OR
+   NOT words MATCHES "no longer supported")
     message(FATAL_ERROR
         "configuration failed without the monolith guard diagnostic:\n${output}")
 endif()
