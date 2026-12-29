@@ -2,6 +2,7 @@
 // host_window.cpp — SDL2-backed window. Stubs out when SDL2 isn't found.
 
 #include "host_window.h"
+#include "pad_stall.h"
 #include "stick_dpad.h"
 #include "host_capture.h"
 #if defined(GBARECOMP_ENABLE_HQ2X)
@@ -393,6 +394,7 @@ struct Backend {
     std::atomic<bool> pad_stop{false};
     bool pad_threaded = false;
     bool pad_last_failed = false;       // the last pump found a re-scan running
+    gbarecomp::PadStall pad_stall;      // no answer for so long that its buttons are let go
     uint16_t pad_keys_down = 0;         // controller's KEYINPUT bits, last read
     bool pad_fast_down = false;         // fast-forward / rewind from the pad, last read
     bool pad_rewind_down = false;
@@ -759,7 +761,8 @@ bool ensure_sharp_texture(Backend* b, int factor) {
 // SDL_JoystickUpdate every 2 ms while holding pad_gate, and the game thread
 // calls SDL's controller API only while it holds pad_gate. If a re-scan holds
 // the gate, the game thread keeps the controller state it last read and leaves
-// controller events queued until the next pump. Desktop only.
+// controller events queued until the next pump. If that lasts, the controller
+// counts as untouched (pad_stall.h). Desktop only.
 // GBARECOMP_PAD_THREAD=0 restores pumping on the game thread.
 bool pad_thread_wanted() {
 #if defined(__ANDROID__) || defined(__EMSCRIPTEN__) || defined(GBARECOMP_WEB_HOST)
@@ -4331,6 +4334,19 @@ HostWindow::Events HostWindow::pump() {
     PadAccess pad(b, b->pad_last_failed ? 0 : 500);
     b->pad_last_failed = !pad.ok();
     if (!pad.ok()) ++b->pad_skipped_pumps;
+    if (b->pad_stall.update(pad.ok(), SDL_GetTicks())) {
+        b->pad_keys_down = 0;
+#if defined(GBARECOMP_GBA_PAD_BINDS)
+        b->pad_stick[0] = b->pad_stick[1] = 0;
+#endif
+        b->pad_fast_down = b->pad_rewind_down = false;
+        b->pad_gyro_z = 0.0f;
+#if defined(GBARECOMP_RUNTIME_UI)
+        b->runtime_ui_dir = -1;
+        b->runtime_ui_stick_x = b->runtime_ui_stick_y = 0;
+#endif
+        std::fprintf(stderr, "host_window: controller does not answer, its buttons are let go\n");
+    }
     bool events_pumped = false;
 
     SDL_Event e;
@@ -4643,7 +4659,7 @@ HostWindow::Events HostWindow::pump() {
     // SDL's standard controller vocabulary maps naturally to the ten GBA
     // inputs. Keyboard and controller are additive so either can be used at
     // any time, including while testing motion.
-    // Without the controller gate the last read stands.
+    // Without the controller gate the last read stands, for a moment (pad_stall).
     uint16_t pad_down = b->pad_keys_down;
     if (pad.ok()) pad_down = 0;
     if (pad.ok() && b->controller && SDL_GameControllerGetAttached(b->controller)) {
@@ -4712,9 +4728,10 @@ HostWindow::Events HostWindow::pump() {
     // The Select+Start chord was for the menu: keep both from the game until
     // they are released, so closing the menu doesn't hand it a held Start.
     if (b->runtime_ui_chord_held) {
-        const bool held = !pad.ok() || (b->controller &&
+        const bool held = pad.ok() ? (b->controller &&
             (SDL_GameControllerGetButton(b->controller, SDL_CONTROLLER_BUTTON_START) ||
-             SDL_GameControllerGetButton(b->controller, SDL_CONTROLLER_BUTTON_BACK)));
+             SDL_GameControllerGetButton(b->controller, SDL_CONTROLLER_BUTTON_BACK)))
+            : !b->pad_stall.released();
         if (held) ev.keyinput |= (1u << 2) | (1u << 3);
         else b->runtime_ui_chord_held = false;
     }

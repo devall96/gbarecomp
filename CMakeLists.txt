@@ -1277,6 +1277,9 @@ add_test(NAME stack_guard_tests COMMAND stack_guard_tests)
 add_executable(stick_dpad_tests tests/stick_dpad_test.cpp)
 target_include_directories(stick_dpad_tests PRIVATE src/runtime)
 add_test(NAME stick_dpad COMMAND stick_dpad_tests)
+add_executable(pad_stall_tests tests/pad_stall_test.cpp)
+target_include_directories(pad_stall_tests PRIVATE src/runtime)
+add_test(NAME pad_stall COMMAND pad_stall_tests)
 
 add_executable(pacer_tests
     tests/runtime/pacer_test.cpp
